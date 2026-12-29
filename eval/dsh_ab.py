@@ -103,8 +103,8 @@ ARMS = [
     {
         "name": "D-live-compact",
         "patch": os.path.join(ARMS_DIR, "D-live-compact.yml"),
-        "desc": "community dsh-live-compact comparator TEMPLATE (not bundled)",
-        "expect": {"compaction-basic": {"present": True, "disabled": True}},
+        "desc": "community dsh-live-compact comparator (optional third-party plugin)",
+        "expect": {"compaction-spine": {"present": True, "disabled": False}},
     },
 ]
 
@@ -126,7 +126,7 @@ def resolve_plugin(plugin_path: str | None = None) -> str:
     return PLUGIN_NAME
 
 
-def dsh_run(args, home, timeout=180, extra_env=None):
+def dsh_run(args, home, timeout=180, extra_env=None, cwd=None):
     """Invoke the dsh launcher with an isolated DSH_HOME."""
     env = dict(os.environ)
     env["DSH_HOME"] = home
@@ -135,7 +135,7 @@ def dsh_run(args, home, timeout=180, extra_env=None):
     env.pop("DSH_PROFILE_DIR", None)
     if extra_env:
         env.update(extra_env)
-    return subprocess.run([DSH] + args, capture_output=True, text=True, timeout=timeout, env=env)
+    return subprocess.run([DSH] + args, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
 
 
 def provision_credentials(home):
@@ -217,6 +217,9 @@ def setup(home, profile, refresh=False, credentials=True, plugin=None):
     if PLUGIN_NAME not in dependencies:
         raise SystemExit(f"plugin install failed ({PLUGIN_NAME}):\n{result.stdout[-800:]}\n{result.stderr[-800:]}")
     _deselect_bundle(profile_dir, PLUGIN_NAME)
+    # Also deselect optional comparator bundle if installed in the same profile so
+    # control/treatment arms are never contaminated by its bundle patch.
+    _deselect_bundle(profile_dir, "dsh-live-compact")
     return profile_dir
 
 
@@ -339,7 +342,8 @@ def newest_session(home):
     return best
 
 
-def collect(home, arm_name, task_name, seed):
+def collect(home, arm_name, task_name, seed, *, workspace=None, eval_assets=None,
+            ledger_path=None, elapsed_s=None, exit_code=None):
     """Analyze the session a live run produced and store its metrics."""
     log = newest_session(home)
     if not log:
@@ -347,12 +351,29 @@ def collect(home, arm_name, task_name, seed):
         return None
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
     from dsh_session_metrics import summarize  # local module, same directory
 
     metrics = summarize(os.path.dirname(log))
     metrics["arm"] = arm_name
     metrics["task"] = task_name
     metrics["seed"] = seed
+    if elapsed_s is not None:
+        metrics["wall_s"] = round(elapsed_s, 2)
+    if exit_code is not None:
+        metrics["exit_code"] = exit_code
+
+    if ledger_path and os.path.isfile(ledger_path):
+        from ledger_metrics import summarize_ledger
+
+        metrics["core_attention_ledger"] = summarize_ledger([ledger_path])
+
+    if workspace and eval_assets and os.path.isdir(eval_assets):
+        from tasks.evaluator import evaluate_workspace
+
+        metrics["evaluation"] = evaluate_workspace(workspace, eval_assets)
+
     out_dir = os.path.join(RESULTS, arm_name)
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, f"{task_name}-{seed}.json")
@@ -361,8 +382,21 @@ def collect(home, arm_name, task_name, seed):
     return out
 
 
+def _prepare_workspace(template_dir, run_home):
+    """Copy a fresh workspace from `template_dir`, excluding `eval_assets/`."""
+    workspace = os.path.join(run_home, "workspace")
+    if os.path.exists(workspace):
+        shutil.rmtree(workspace)
+    shutil.copytree(
+        template_dir,
+        workspace,
+        ignore=shutil.ignore_patterns("eval_assets", "__pycache__", "*.pyc"),
+    )
+    return workspace
+
+
 def live(home, profile, task_file, seeds, timeout, refresh=False, credentials=True, arms=None,
-         plugin=None, base_llm=None):
+         plugin=None, base_llm=None, workspace_template=None, eval_assets=None):
     """Run one task per arm per seed. Costs real tokens — requires --confirm-cost."""
     global _BASE_LLM
     if base_llm:
@@ -376,27 +410,70 @@ def live(home, profile, task_file, seeds, timeout, refresh=False, credentials=Tr
     if unknown:
         raise SystemExit(f"unknown arm(s): {sorted(unknown)}; known: {[a['name'] for a in ARMS]}")
     _require_base_llm()
+    if workspace_template and not os.path.isdir(workspace_template):
+        raise SystemExit(f"workspace template does not exist: {workspace_template}")
+    if eval_assets is None and workspace_template:
+        candidate = os.path.join(workspace_template, "eval_assets")
+        if os.path.isdir(candidate):
+            eval_assets = candidate
     for seed in seeds:
         for arm in selected:
             run_home = os.path.join(home, f"run-{arm['name']}-{task_name}-{seed}")
+            if os.path.isdir(run_home):
+                shutil.rmtree(run_home)
             os.makedirs(run_home, exist_ok=True)
-            # Reuse the prepared profile but give each run its own session store.
-            shutil.copytree(os.path.join(home, "profiles"), os.path.join(run_home, "profiles"), dirs_exist_ok=True)
+            # Symlink (do NOT copytree) the prepared profiles directory so pnpm's
+            # depth-sensitive relative symlinks inside `node_modules/` stay valid
+            # while each run still gets its own isolated `sessions/`, `storages/`,
+            # and `workspace/` under `run_home`.
+            profiles_dst = os.path.join(run_home, "profiles")
+            if not os.path.exists(profiles_dst):
+                os.symlink(os.path.realpath(os.path.join(home, "profiles")), profiles_dst)
+            cred_src = os.path.join(home, ".credentials.yaml")
+            cred_dst = os.path.join(run_home, ".credentials.yaml")
+            if os.path.exists(cred_src) and not os.path.exists(cred_dst):
+                os.symlink(os.path.realpath(cred_src), cred_dst)
+            workspace = _prepare_workspace(workspace_template, run_home) if workspace_template else None
+            extra_env = {}
+            ledger_path = None
+            if arm["name"].startswith("B-"):
+                ledger_path = os.path.join(run_home, "core-attention-ledger.jsonl")
+                extra_env["CORE_ATTENTION_LEDGER_PATH"] = ledger_path
             started = time.time()
             print(f"[run] {arm['name']} seed={seed} …", flush=True)
             run_args = ["--profile", profile]
             for patch in (_BASE_LLM, BASE_SANDBOX):
                 run_args += ["--patch", patch]
             run_args += ["--patch", arm["patch"], prompt]
-            result = dsh_run(run_args, run_home, timeout=timeout)
+            try:
+                result = dsh_run(run_args, run_home, timeout=timeout, extra_env=extra_env or None, cwd=workspace)
+                exit_code = result.returncode
+                stderr_text = result.stderr or ""
+                if "failed to import" in stderr_text:
+                    print(f"      [WARN] plugin import failure detected in stderr!", flush=True)
+                tail = (stderr_text or result.stdout).strip().split("\n")[-3:]
+            except subprocess.TimeoutExpired:
+                exit_code = 124
+                tail = [f"TIMEOUT after {timeout}s"]
             elapsed = time.time() - started
-            out = collect(run_home, arm["name"], task_name, seed)
-            print(
-                f"      exit={result.returncode} in {elapsed:.0f}s -> {out or 'no metrics'}"
+            out = collect(
+                run_home, arm["name"], task_name, seed,
+                workspace=workspace, eval_assets=eval_assets,
+                ledger_path=ledger_path, elapsed_s=elapsed, exit_code=exit_code,
             )
-            if result.returncode != 0:
-                tail = (result.stderr or result.stdout).strip().split("\n")[-3:]
-                print("      " + " | ".join(tail))
+            score_note = ""
+            if out:
+                with open(out, "r", encoding="utf-8") as handle:
+                    saved = json.load(handle)
+                ev = saved.get("evaluation")
+                if ev:
+                    score_note = f" score={ev.get('score')} ({ev.get('tests_passed')}/{ev.get('tests_total')})"
+            print(
+                f"      exit={exit_code} in {elapsed:.0f}s{score_note} -> {out or 'no metrics'}",
+                flush=True,
+            )
+            if exit_code != 0:
+                print("      " + " | ".join(tail), flush=True)
     return 0
 
 
@@ -438,7 +515,7 @@ def report(results_dir=None):
     for row in rows:
         by_arm.setdefault(row["arm"], []).append(row)
 
-    header = f"{'arm':<22} {'runs':>4} {'input':>26} {'cacheRead':>26} {'cacheHit':>9} {'compactions':>12} {'compactCost':>18}"
+    header = f"{'arm':<22} {'runs':>4} {'score':>12} {'input':>26} {'cacheRead':>26} {'cacheHit':>9} {'compactions':>12} {'compactCost':>12}"
     print(header)
     print("-" * len(header))
     for arm, arm_rows in sorted(by_arm.items()):
@@ -447,10 +524,12 @@ def report(results_dir=None):
         hits = [r["cache_hit_ratio"] for r in arm_rows if r["cache_hit_ratio"] is not None]
         comps = [r["compaction"]["count"] for r in arm_rows]
         cost = [r["compaction"]["llm_calls"] for r in arm_rows]
+        scores = [r["evaluation"]["score"] for r in arm_rows if isinstance(r.get("evaluation"), dict) and r["evaluation"].get("score") is not None]
         mean_hit = f"{sum(hits) / len(hits):.3f}" if hits else "-"
+        score_str = f"{sum(scores) / len(scores):.3f}" if scores else "-"
         print(
-            f"{arm:<22} {len(arm_rows):>4} {_quantiles(inputs):>26} {_quantiles(caches):>26} "
-            f"{mean_hit:>9} {sum(comps):>12} {sum(cost):>18}"
+            f"{arm:<22} {len(arm_rows):>4} {score_str:>12} {_quantiles(inputs):>26} {_quantiles(caches):>26} "
+            f"{mean_hit:>9} {sum(comps):>12} {sum(cost):>12}"
         )
     print()
     print("Read this as a paired comparison: A-basic is the opponent, B-core-attention is")
@@ -473,6 +552,10 @@ def main(argv):
     parser.add_argument("--base-llm", default=None,
                         help="base LLM overlay selecting the model route (default: eval/arms/base-llm.local.yml)")
     parser.add_argument("--task-file", help="file containing the task prompt")
+    parser.add_argument("--workspace-template", default=None,
+                        help="directory copied fresh per (arm, seed) as cwd (eval_assets/ excluded)")
+    parser.add_argument("--eval-assets", default=None,
+                        help="eval_assets directory for automatic tasks.evaluator grading")
     parser.add_argument("--seeds", type=int, nargs="*", default=[1])
     parser.add_argument("--arms", nargs="*", help="run only these arms (names as in ARMS), default: all")
     parser.add_argument("--timeout", type=int, default=1800, help="per-run timeout in seconds")
@@ -502,7 +585,8 @@ def main(argv):
             parser.error("--live spends real tokens; re-run with --confirm-cost once you accept the cost")
         return live(args.dsh_home, args.profile, args.task_file, args.seeds, args.timeout,
                     refresh=args.refresh, credentials=args.credentials, arms=args.arms,
-                    plugin=plugin, base_llm=args.base_llm)
+                    plugin=plugin, base_llm=args.base_llm,
+                    workspace_template=args.workspace_template, eval_assets=args.eval_assets)
     parser.print_help()
     return 2
 
