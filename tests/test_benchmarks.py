@@ -265,6 +265,32 @@ class TaskGeneratorTest(unittest.TestCase):
             self.assertTrue((dest / "task_prompt.md").is_file())
             self.assertEqual(len(list((dest / "data" / "raw").glob("day_*.jsonl"))), 6)
 
+    def test_long_forensics_generate_unlock_and_evaluate(self):
+        from tasks.long_forensics import evaluate_forensics_workspace, generate_forensics_task
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "forensics_mini"
+            gt = generate_forensics_task(dest, num_shards=12, target_bytes_per_shard=8000, seed=7)
+            self.assertEqual(gt["num_shards"], 12)
+            self.assertEqual(len(gt["needles"]), 12)
+            self.assertTrue((dest / ".trace_bundle.dat").is_file())
+            self.assertTrue((dest / "inspect_shard.py").is_file())
+            self.assertTrue((dest / "unlock_audit.py").is_file())
+
+            # Empty answers score 0/12.
+            res0 = evaluate_forensics_workspace(str(dest), str(dest / "eval_assets"))
+            self.assertEqual(res0["tests_passed"], 0)
+            self.assertEqual(res0["tests_total"], 12)
+            self.assertEqual(res0["score"], 0.0)
+
+            # Exact ground-truth answers score 12/12.
+            answers = {n["answer_key"]: n["value"] for n in gt["needles"]}
+            (dest / "AUDIT_ANSWERS.json").write_text(json.dumps(answers), encoding="utf-8")
+            res1 = evaluate_forensics_workspace(str(dest), str(dest / "eval_assets"))
+            self.assertEqual(res1["tests_passed"], 12)
+            self.assertEqual(res1["score"], 1.0)
+            self.assertEqual(res1["by_bucket"], {"early": "4/4", "mid": "4/4", "late": "4/4"})
+
     def test_token_estimation(self):
         from tasks.tokens import count_cjk, estimate_tokens, truncate_for_window
 

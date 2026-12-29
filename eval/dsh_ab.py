@@ -370,9 +370,14 @@ def collect(home, arm_name, task_name, seed, *, workspace=None, eval_assets=None
         metrics["core_attention_ledger"] = summarize_ledger([ledger_path])
 
     if workspace and eval_assets and os.path.isdir(eval_assets):
-        from tasks.evaluator import evaluate_workspace
+        if os.path.isfile(os.path.join(eval_assets, "ground_truth.json")):
+            from tasks.long_forensics import evaluate_forensics_workspace
 
-        metrics["evaluation"] = evaluate_workspace(workspace, eval_assets)
+            metrics["evaluation"] = evaluate_forensics_workspace(workspace, eval_assets)
+        else:
+            from tasks.evaluator import evaluate_workspace
+
+            metrics["evaluation"] = evaluate_workspace(workspace, eval_assets)
 
     out_dir = os.path.join(RESULTS, arm_name)
     os.makedirs(out_dir, exist_ok=True)
