@@ -3,37 +3,38 @@
 > Date: 2026-12-30  
 > Core Attention Baseline: **`v0.1.0` / `v0.1.1`** + post-`v0.1.1` char-budgeted batching (`DEFAULT_BATCH_SIZE=8`, `DEFAULT_MAX_BATCH_CHARS=24000`, `DEFAULT_MAX_INPUT_CHARS=16000` unclipped)  
 > Chat Model: **DeepSeek V4.1 Flash (1214)** (`1M` window)  
-> Local Embedding Endpoint: Apple Silicon **oMLX** (`/v1/embeddings`, model `Qwen3-Embedding-4B-MLX-4bit-DWQ`, MRL `dimensions: 1024`, `vectorWeight: 0.6`, `rrfK: 60`)
+> Local Embedding Endpoint: Apple Silicon **oMLX** (`/v1/embeddings`, models `Qwen3-Embedding-0.6B-MLX-4bit-DWQ` & `Qwen3-Embedding-4B-MLX-4bit-DWQ`, MRL `dimensions: 1024`, `vectorWeight: 0.6`, `rrfK: 60`)
 
 ---
 
-## 1. Controlled Retrieval Quality: Pure BM25 vs Hybrid RRF (`48` docs, `12` target memos + `36` distractors)
+## 1. Controlled Retrieval Quality: Pure BM25 vs Hybrid `0.6B` vs Hybrid `4B` (`48` docs, `12` target memos + `36` distractors)
 
-Directly evaluated `@core-attention/core` (`BM25Index`) vs `@core-attention/retriever-hybrid` (`HybridRetriever`, `batchSize=8`, `dimensions=1024`, `timeoutMs=15000`) against live local oMLX:
+Directly evaluated `@core-attention/core` (`BM25Index`) vs `@core-attention/retriever-hybrid` (`HybridRetriever`, `batchSize=8`, `dimensions=1024`) against live local oMLX for both `0.6B` and `4B`:
 
-| Track | Retriever | Recall@1 | Recall@3 | MRR | Avg Query Latency | Warnings / Fallbacks |
-|---|---|---:|---:|---:|---:|---:|
-| **A. Cross-Lingual ZH → EN Semantic** (0 lexical overlap, 12 Chinese queries → English postmortems) | Pure BM25 (`v0.1.1`) | 0 / 12 (0.0%) | 0 / 12 (0.0%) | 0.000 | 0.1 ms | 0 |
-| **A. Cross-Lingual ZH → EN Semantic** (0 lexical overlap) | **Hybrid RRF (`v0.1.1` + oMLX `Qwen3-Embedding-4B`)** | **12 / 12 (100.0%)** | **12 / 12 (100.0%)** | **1.000** | 1,081.7 ms\* *(incl. cold 48-doc batch embed)* | **0** |
-| **B. Exact Identifier / Code Lookup** (12 verbatim IDs/thresholds, warm vectors) | Pure BM25 (`v0.1.1`) | 12 / 12 (100.0%) | 12 / 12 (100.0%) | 1.000 | 0.0 ms | 0 |
-| **B. Exact Identifier / Code Lookup** (warm vectors) | **Hybrid RRF (`v0.1.1` + oMLX `Qwen3-Embedding-4B`)** | **12 / 12 (100.0%)** | **12 / 12 (100.0%)** | **1.000** | **45.5 ms** | **0** |
-
-*\*Total elapsed for all 48 short document embeddings + 24 queries (Tracks A & B combined) was **14.0s** (`0` timeouts, `0` warnings; `48` vectors cached).*
+| Track | Retriever / Model | Recall@1 | Recall@3 | MRR | Avg Query Latency | Total 48-Doc + 24-Query Time | Warnings / Fallbacks |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **A. Cross-Lingual ZH → EN Semantic** (0 lexical overlap, 12 Chinese queries → English postmortems) | Pure BM25 (`v0.1.1`) | 0 / 12 (0.0%) | 0 / 12 (0.0%) | 0.000 | 0.1 ms | <0.01 s | 0 |
+| **A. Cross-Lingual ZH → EN Semantic** | **Hybrid RRF + oMLX `Qwen3-Embedding-0.6B-MLX-4bit-DWQ`** | **12 / 12 (100.0%)** | **12 / 12 (100.0%)** | **1.000** | **124.2 ms** *(incl. 1.11s cold 48-doc batch)* | **1.71 s** | **0** |
+| **A. Cross-Lingual ZH → EN Semantic** | Hybrid RRF + oMLX `Qwen3-Embedding-4B-MLX-4bit-DWQ` | **12 / 12 (100.0%)** | **12 / 12 (100.0%)** | **1.000** | 1,081.7 ms *(incl. cold 48-doc batch)* | 14.00 s | **0** |
+| **B. Exact Identifier / Code Lookup** (12 verbatim IDs/thresholds, warm vectors) | Pure BM25 (`v0.1.1`) | 12 / 12 (100.0%) | 12 / 12 (100.0%) | 1.000 | 0.0 ms | — | 0 |
+| **B. Exact Identifier / Code Lookup** (warm) | **Hybrid RRF + oMLX `Qwen3-Embedding-0.6B-MLX-4bit-DWQ`** | **12 / 12 (100.0%)** | **12 / 12 (100.0%)** | **1.000** | **17.7 ms** *(2.6× faster than 4B)* | **1.71 s** *(8.2× faster)* | **0** |
+| **B. Exact Identifier / Code Lookup** (warm) | Hybrid RRF + oMLX `Qwen3-Embedding-4B-MLX-4bit-DWQ` | **12 / 12 (100.0%)** | **12 / 12 (100.0%)** | **1.000** | 45.5 ms | 14.00 s | **0** |
 
 ---
 
-## 2. Local oMLX Distinct-Token Scaling Physics (`Qwen3-Embedding-4B-MLX-4bit-DWQ`)
+## 2. Local oMLX Distinct-Token Scaling Physics: `0.6B` vs `4B`
 
-Probing live Apple Silicon oMLX with **distinct** JSON telemetry shards (`dimensions: 1024`) reveals the exact hardware throughput envelope (JSON punctuation + hex IDs tokenize densely at **~1.7 chars/token**, not 4 chars/token):
+Probing live Apple Silicon oMLX with **distinct** JSON telemetry shards (`dimensions: 1024`; JSON punctuation + hex IDs tokenize densely at **~1.7 chars/token**):
 
-| Input Chars / Doc | Actual Prompt Tokens / Doc | `batch=1` Latency | Throughput | `batch=4` Latency (Total Tokens) | `batch=8` Latency (Total Tokens) |
-|---:|---:|---:|---:|---:|---:|
-| `512` | `299` | **1.01 s** | `294.7 tok/s` | — | — |
-| `1,024` | `600` | **1.85 s** | `323.9 tok/s` | — | — |
-| `2,048` | `1,206` | **3.86 s** | `312.3 tok/s` | **13.97 s** (`4,511 tok`) | **29.75 s** (`8,999 tok`) |
-| `4,096` | `2,414` | **8.20 s** | `294.3 tok/s` | **33.36 s** (`9,051 tok`) | >65 s *(exceeds 35s probe)* |
-| `8,192` | `4,832` | **20.30 s** | `238.1 tok/s` | >80 s | >160 s |
-| `15,120` | `8,952` | **46.62 s** | **`192.0 tok/s`** | >185 s | >370 s *(>6 min)* |
+| Input Chars / Doc | Prompt Tokens / Doc | `0.6B` `batch=1` | `0.6B` Throughput | `4B` `batch=1` | `4B` Throughput | `0.6B` Speedup | `0.6B` `batch=4` / `8` | `4B` `batch=4` / `8` |
+|---:|---:|---:|---:|---:|---:|---:|---|---|
+| Cold wake-up (`5 tok`) | `5` | **0.91 s** | — | ~3.4 s | — | **3.7×** | — | — |
+| `512` | `299` | **0.15 s** | **`1,991 tok/s`** | 1.01 s | `295 tok/s` | **6.8×** | — | — |
+| `1,024` | `600` | **0.28 s** | **`2,112 tok/s`** | 1.85 s | `324 tok/s` | **6.5×** | — | — |
+| `2,048` | `1,206` | **0.60 s** | **`2,018 tok/s`** | 3.86 s | `312 tok/s` | **6.5×** | **2.39 s** / **4.73 s** | 13.97 s / 29.75 s |
+| `4,096` | `2,414` | **1.54 s** | **`1,569 tok/s`** | 8.20 s | `294 tok/s` | **5.3×** | **6.76 s** / **13.78 s** | 33.36 s / >65 s |
+| `8,192` | `4,832` | **3.91 s** | **`1,237 tok/s`** | 20.30 s | `238 tok/s` | **5.2×** | — | >80 s / >160 s |
+| **`15,120` (unclipped)** | **`8,952`** | **11.43 s** | **`783 tok/s`** | 46.62 s | `192 tok/s` | **4.1×** | **46.33 s** (`b=4`) / **23.46 s** (`b=2`) | >185 s / >370 s |
 
 ### Two Critical Engineering Implications
 
@@ -73,7 +74,13 @@ All runs below used **DeepSeek V4.1 Flash (1214)** (`1M` context window), cache-
 | **`B-core-attention`** (`90K` BM25) | `76953b23095a` | ✅ 0 bypass | 12/12 (100%) | 206.1s | 113 | 132,869 | 458,296 | 10,158,904 | 95.49% | 1.48M | 4 folds (`3 MID + 1 HEAVY`), `search: 72` (agent translated ZH → EN retries) |
 | **`B-core-attention-256k`** (`256K` BM25) | `b33975e76266` | ✅ 0 bypass | **12/12 (100%)** | **80.9s (−60.7%)** | **64 (−43.4%)** | **102,310** | **99,185 (−78.4%)** | **4,249,201 (−58.2%)** | **97.67%** | **0.53M (−64.2%)** | **`0` folds**, `search: 28` |
 | `B-core-attention` (`90K` + oMLX Hybrid `b=16, t=15s`, unclipped 16KB) | `d0d1468f7421` | ✅ 0 bypass | 11/12 (91.7%) | 339.6s | 122 | 186,364 | 780,291 | 13,786,371 | 94.34% | 2.13M | 6 folds, `search: 122`; 16KB×16 batches timed out → BM25 fail-open |
-| `B-core-attention-256k` (`256K` + oMLX Hybrid `b=8, t=30s`, unclipped 16KB) | `00d7973c6742` | ❌ **Invalid** (`zstd` log read) | 12/12\* | 210.4s | 58 | 87,933 | 80,560 | 3,460,272 | 97.67% | 0.45M | First ZH `search_history` timed out at 30s (`8×8.9K tok`) → BM25 fallback missed → agent read host `.zstd` log |
+| `B-core-attention-256k` (`256K` + oMLX **`0.6B`** Hybrid, `maxBatchChars=24K, t=30s`, unclipped 16KB) | `9d5191fc4243` | ✅ 0 bypass | `exit=124` (900s cap) | 900.0s\* | 70 | — | 145,038 | 5,628,558 | 97.42% | — | **29/29 real RRF hits (`0` timeouts, `0` BM25 fallbacks!)**; first ZH query ranked exact Tokyo EN shard (`seq=19`) #1; *708.2s spent in per-step `_injectRecallBlock` synchronous embedding + duplicate `compaction/prune` copies* |
+| `B-core-attention-256k` (`256K` + oMLX `4B` Hybrid `b=8, t=30s`, unclipped 16KB) | `00d7973c6742` | ❌ **Invalid** (`zstd` log read) | 12/12\* | 210.4s | 58 | 87,933 | 80,560 | 3,460,272 | 97.67% | 0.45M | First ZH `search_history` timed out at 30s (`8×8.9K tok`) → BM25 fallback missed → agent read host `.zstd` log |
+
+> **Three Concrete Bottlenecks Surfaced by the Live `0.6B` E2E Run (`RRF=29/29, 0 fallbacks`)**:
+> 1. **Per-step synchronous `_injectRecallBlock`**: `orchestrator.ts` called `searchAsync()` on every single step (`1..25`) even before any compaction occurred or the user prompt changed, burning `708.2s` synchronously embedding shards during ingestion (while the entire 45-step audit search phase took only `187.4s`).
+> 2. **Duplicate indexing of DSH `compaction/prune` copies**: DSH emits a second `tool/result` event whose `sourceEventSeqs` points to the original `tool/result` (not `tool/call`), causing `LogIndex` to embed both the `18.5KB` raw shard and its `5.2KB` pruned copy.
+> 3. **Literal-only `excerpt()` on cross-lingual hits**: When `0.6B` ranked the exact English postmortem (`seq=19`) #1 for a Chinese query, `excerpt()` fell back to `text.slice(0, 700)` (JSON header) because no Chinese substring appeared in the English shard, forcing follow-up `read_history` calls.
 
 > **Forensic Integrity Note**: `semantic_zh_en` on `256K + oMLX Hybrid (b=8, t=30s)` is explicitly disqualified above because the session audit detected a host session-log read (`zstd -dc ../sessions/...`) after the first Chinese `search_history` fell back to BM25 on a 30s timeout.
 
@@ -94,5 +101,5 @@ All runs below used **DeepSeek V4.1 Flash (1214)** (`1M` context window), cache-
 | Embedding Deployment Class | Typical Throughput | `batchSize` | `maxBatchChars` | `maxInputChars` | `timeoutMs` | Notes |
 |---|---|---:|---:|---:|---:|---|
 | **Cloud / Datacenter GPU API** (OpenAI, SiliconFlow, vLLM on H100/MI300X) | `30K–100K+ tok/s` | `8–16` | `64,000–128,000` | `16,000` (unclipped) | `15,000` | Handles full 16KB tool outputs in `<2s/batch` |
-| **Local Apple Silicon Small Model** (`0.5B–0.6B`, e.g. `bge-m3`, `Qwen3-Embedding-0.6B` MLX) | `~2,000–4,000 tok/s` | `8` | `24,000` (default) | `16,000` (unclipped) | `20,000` | Best local latency/quality balance; single 15KB doc takes `~3–5s` |
+| **Local Apple Silicon Small Model (Recommended Local Default)** (`Qwen3-Embedding-0.6B-MLX-4bit-DWQ`) | **`783–2,112 tok/s`** | `8` | `24,000` (default) | `16,000` (unclipped) | `25,000–30,000` | **Best local speed/quality sweet spot**: matches `4B` (`100% R@1 / MRR 1.000` ZH→EN & exact), **2.6× faster warm queries (`17.7 ms`)**, **4.1×–6.8× faster prefill** (`11.4s` for unclipped 15KB JSON), **0 timeouts / 29/29 live RRF hits** |
 | **Local Apple Silicon 4B Model** (oMLX `Qwen3-Embedding-4B-MLX-4bit-DWQ`) | `~190–320 tok/s` | `4–8` | `8,000–16,000` | `16,000` *(short/medium sessions)* or pre-distilled *(large JSON streams)* | **`60,000`** *(covers 5s sleep wake-up + single 15KB doc `46.6s`)* | Exceptional semantic quality (`MRR 1.000`, `45.5 ms` warm query), but raw synchronous indexing of 24+ × 16KB JSON logs requires async background indexing + outlier-preserving pre-distillation (planned next milestone) |
