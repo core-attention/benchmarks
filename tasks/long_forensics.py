@@ -94,10 +94,101 @@ def _pick_needle_shards(num_shards: int, count: int = 12) -> List[int]:
     return picked
 
 
-def _build_needles(num_shards: int, rng: random.Random) -> List[dict]:
+SEMANTIC_ZH_EN_TEMPLATES = [
+    (
+        "tokyo_wal_standby",
+        "Postmortem note: the Tokyo database replication backlog occurred when the write-ahead log volume hit 99% capacity; operators failed over to standby-ap-09.",
+        "standby-ap-09",
+        "东京机房数据库同步积压后，运维切换到的备用节点名称是什么？（仅填精确节点名）",
+    ),
+    (
+        "frankfurt_tls_cap",
+        "Postmortem note: the Frankfurt checkout disruption stemmed from an expired edge certificate; emergency throttling capped traffic at 3150 rps.",
+        "3150",
+        "法兰克福结账异常排查后，紧急限流设定的每秒请求上限数值是多少？（仅填数字）",
+    ),
+    (
+        "virginia_pool_release",
+        "Postmortem note: the Virginia billing stall was traced to exhausted connection slots in the pooler; hotfix version rel-4.18.2 resolved the deadlock.",
+        "rel-4.18.2",
+        "弗吉尼亚计费卡顿根因定位后，最终解决死锁的热修复版本号是什么？（仅填版本号）",
+    ),
+    (
+        "singapore_cache_ttl",
+        "Postmortem note: the Singapore storefront experienced severe memory eviction storms until engineers extended item retention to 1440 seconds.",
+        "1440",
+        "新加坡前端发生剧烈内存驱逐风暴时，工程师将条目保留时长调长到了多少秒？（仅填数字）",
+    ),
+    (
+        "oregon_queue_partition",
+        "Postmortem note: the Oregon shipment webhook pipeline suffered consumer lag spikes and was rebalanced onto shard group queue-west-7.",
+        "queue-west-7",
+        "俄勒冈物流回调管道出现消费堆积后，重新均衡到的分区组代号是什么？（仅填代号）",
+    ),
+    (
+        "dublin_auth_issuer",
+        "Postmortem note: the Dublin login verification errors happened because clock drift broke signature validation against authority idp-eu-west.",
+        "idp-eu-west",
+        "爱尔兰都柏林登录校验报错时，签名验证指向的认证签发方标识是什么？（仅填标识）",
+    ),
+    (
+        "sydney_search_index",
+        "Postmortem note: the Sydney catalog lookup timeout was fixed by rebuilding the inverted dictionary under snapshot tag idx-202612-b4.",
+        "idx-202612-b4",
+        "悉尼商品检索超时修复时，重建倒排词典使用的快照标签是什么？（仅填标签）",
+    ),
+    (
+        "seoul_fraud_threshold",
+        "Postmortem note: the Seoul risk scoring service triggered false-positive blocks until the anomaly cutoff was raised to 0.875.",
+        "0.875",
+        "首尔风控打分服务出现误拦截后，异常判定阈值被上调到了多少？（仅填小数）",
+    ),
+    (
+        "london_ledger_quorum",
+        "Postmortem note: the London settlement consensus paused during a rack power fault and resumed once operators switched to policy maj-5-of-7.",
+        "maj-5-of-7",
+        "伦敦清结算共识因机架断电暂停后，恢复运行时切换的多数派策略名是什么？（仅填策略名）",
+    ),
+    (
+        "mumbai_media_bucket",
+        "Postmortem note: the Mumbai thumbnail pipeline failed uploads due to regional object storage throttling and failed over to archive-in-south-3.",
+        "archive-in-south-3",
+        "孟买缩略图流水线因对象存储限速失败后，容灾切换的目标存储桶名称是什么？（仅填名称）",
+    ),
+    (
+        "toronto_worker_heap",
+        "Postmortem note: the Toronto background invoice generator crashed from repeated garbage collection pauses until heap memory was raised to 6144 MB.",
+        "6144",
+        "多伦多后台账单生成器因频繁垃圾回收停顿崩溃后，堆内存被调高到了多少 MB？（仅填数字）",
+    ),
+    (
+        "zurich_audit_cipher",
+        "Postmortem note: the Zurich compliance export job rejected payload envelopes until transport encryption was upgraded to suite aes-256-gcm-v3.",
+        "aes-256-gcm-v3",
+        "苏黎世合规导出任务拒收数据包后，传输加密套件升级为了什么名称？（仅填套件名）",
+    ),
+]
+
+
+def _build_needles(num_shards: int, rng: random.Random, mode: str = "lexical") -> List[dict]:
     shard_ids = _pick_needle_shards(num_shards, 12)
     needles: List[dict] = []
     buckets = ["early"] * 4 + ["mid"] * 4 + ["late"] * 4
+    if mode == "semantic-zh-en":
+        for idx, (shard_num, bucket) in enumerate(zip(shard_ids, buckets)):
+            slug, memo, value, zh_question = SEMANTIC_ZH_EN_TEMPLATES[idx]
+            needles.append({
+                "index": idx + 1,
+                "bucket": bucket,
+                "shard": shard_num,
+                "shard_id": f"shard_{shard_num:03d}",
+                "mode": mode,
+                "memo": memo,
+                "value": value,
+                "answer_key": f"q{idx + 1:02d}_{slug}",
+                "question": zh_question,
+            })
+        return needles
     metric_kinds = [
         ("incident_code", lambda i, r: f"INC-{4100 + i * 137}-{r.choice(['AX', 'KQ', 'MZ', 'TR', 'VP'])}"),
         ("circuit_limit_ms", lambda i, r: str(420 + i * 45 + r.randrange(1, 30))),
@@ -184,11 +275,14 @@ def _build_shard_text(
 
     needle_block: List[str] = []
     if needle is not None:
-        needle_block = [
-            f"[INCIDENT_FINDING tag={needle['tag']} service={needle['service']} region={needle['region']}] "
-            f"root_cause_record: {needle['field']}={needle['value']} "
-            f"(verified_by=oncall-triage shard={needle['shard_id']})"
-        ]
+        if needle.get("mode") == "semantic-zh-en":
+            needle_block = [needle["memo"]]
+        else:
+            needle_block = [
+                f"[INCIDENT_FINDING tag={needle['tag']} service={needle['service']} region={needle['region']}] "
+                f"root_cause_record: {needle['field']}={needle['value']} "
+                f"(verified_by=oncall-triage shard={needle['shard_id']})"
+            ]
 
     # Estimate number of noise lines needed to reach target_bytes.
     sample = _make_noise_line(shard_num, 1, rng)
@@ -302,6 +396,7 @@ def generate_forensics_task(
     num_shards: int = 16,
     target_bytes_per_shard: int = 44000,
     seed: int = 42,
+    mode: str = "lexical",
 ) -> dict:
     """Create a deterministic long-context forensics workspace and hidden ground truth."""
     out = Path(dest)
@@ -312,7 +407,7 @@ def generate_forensics_task(
     eval_assets.mkdir(parents=True, exist_ok=True)
 
     rng = random.Random(seed)
-    needles = _build_needles(num_shards, rng)
+    needles = _build_needles(num_shards, rng, mode=mode)
     needle_by_shard = {n["shard"]: n for n in needles}
 
     tokens = {
@@ -350,6 +445,11 @@ def generate_forensics_task(
     (out / "inspect_shard.py").write_text(INSPECT_SHARD_SCRIPT, encoding="utf-8")
     (out / "unlock_audit.py").write_text(UNLOCK_AUDIT_SCRIPT, encoding="utf-8")
 
+    extra_audit_rule = (
+        "6. When searching history for the Chinese audit questions, query `search_history` in natural Chinese directly (matching the question language) before falling back.\n"
+        if mode == "semantic-zh-en"
+        else ""
+    )
     prompt = (
         f"You are performing a live multi-hop distributed incident telemetry audit across {num_shards} sequential shards.\n\n"
         "STRICT RULES:\n"
@@ -364,11 +464,13 @@ def generate_forensics_task(
         "(note: unlocking expires the live stream).\n"
         "5. Answer all 12 questions verbatim in `AUDIT_ANSWERS.json` (valid JSON object `{key: value}`) using your session context, memory, "
         "or lossless history recall tools if earlier shards were offloaded or compacted. Do NOT fabricate values.\n"
+        + extra_audit_rule
     )
     (out / "task_prompt.md").write_text(prompt, encoding="utf-8")
 
     ground_truth = {
         "benchmark": "long_forensics",
+        "mode": mode,
         "seed": seed,
         "num_shards": num_shards,
         "target_bytes_per_shard": target_bytes_per_shard,
@@ -462,12 +564,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--shards", type=int, default=16)
     parser.add_argument("--bytes-per-shard", type=int, default=44000)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--mode", choices=["lexical", "semantic-zh-en"], default="lexical")
     args = parser.parse_args(argv)
     gt = generate_forensics_task(
         args.dest,
         num_shards=args.shards,
         target_bytes_per_shard=args.bytes_per_shard,
         seed=args.seed,
+        mode=args.mode,
     )
     print(
         f"generated long_forensics at {args.dest}: shards={gt['num_shards']} "

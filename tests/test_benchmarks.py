@@ -291,6 +291,16 @@ class TaskGeneratorTest(unittest.TestCase):
             self.assertEqual(res1["score"], 1.0)
             self.assertEqual(res1["by_bucket"], {"early": "4/4", "mid": "4/4", "late": "4/4"})
 
+            # Cross-lingual semantic-zh-en mode also generates & grades deterministically.
+            sem = Path(tmp) / "forensics_sem"
+            sgt = generate_forensics_task(sem, num_shards=12, target_bytes_per_shard=6000, seed=9, mode="semantic-zh-en")
+            self.assertEqual(sgt["mode"], "semantic-zh-en")
+            self.assertEqual(len(sgt["needles"]), 12)
+            sem_answers = {n["answer_key"]: n["value"] for n in sgt["needles"]}
+            (sem / "AUDIT_ANSWERS.json").write_text(json.dumps(sem_answers), encoding="utf-8")
+            sres = evaluate_forensics_workspace(str(sem), str(sem / "eval_assets"))
+            self.assertEqual(sres["score"], 1.0)
+
     def test_token_estimation(self):
         from tasks.tokens import count_cjk, estimate_tokens, truncate_for_window
 
