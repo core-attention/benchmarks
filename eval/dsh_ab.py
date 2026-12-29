@@ -44,6 +44,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -343,7 +344,7 @@ def newest_session(home):
 
 
 def collect(home, arm_name, task_name, seed, *, workspace=None, eval_assets=None,
-            ledger_path=None, elapsed_s=None, exit_code=None):
+            ledger_path=None, elapsed_s=None, exit_code=None, run_nonce=None):
     """Analyze the session a live run produced and store its metrics."""
     log = newest_session(home)
     if not log:
@@ -359,6 +360,8 @@ def collect(home, arm_name, task_name, seed, *, workspace=None, eval_assets=None
     metrics["arm"] = arm_name
     metrics["task"] = task_name
     metrics["seed"] = seed
+    if run_nonce is not None:
+        metrics["run_nonce"] = run_nonce
     if elapsed_s is not None:
         metrics["wall_s"] = round(elapsed_s, 2)
     if exit_code is not None:
@@ -401,7 +404,7 @@ def _prepare_workspace(template_dir, run_home):
 
 
 def live(home, profile, task_file, seeds, timeout, refresh=False, credentials=True, arms=None,
-         plugin=None, base_llm=None, workspace_template=None, eval_assets=None):
+         plugin=None, base_llm=None, workspace_template=None, eval_assets=None, cache_bust=True):
     """Run one task per arm per seed. Costs real tokens — requires --confirm-cost."""
     global _BASE_LLM
     if base_llm:
@@ -445,11 +448,17 @@ def live(home, profile, task_file, seeds, timeout, refresh=False, credentials=Tr
                 ledger_path = os.path.join(run_home, "core-attention-ledger.jsonl")
                 extra_env["CORE_ATTENTION_LEDGER_PATH"] = ledger_path
             started = time.time()
-            print(f"[run] {arm['name']} seed={seed} …", flush=True)
+            run_nonce = uuid.uuid4().hex[:12] if cache_bust else None
+            effective_prompt = (
+                f"[benchmark-run arm={arm['name']} task={task_name} seed={seed} nonce={run_nonce}]\n\n{prompt}"
+                if run_nonce
+                else prompt
+            )
+            print(f"[run] {arm['name']} seed={seed}" + (f" nonce={run_nonce}" if run_nonce else "") + " …", flush=True)
             run_args = ["--profile", profile]
             for patch in (_BASE_LLM, BASE_SANDBOX):
                 run_args += ["--patch", patch]
-            run_args += ["--patch", arm["patch"], prompt]
+            run_args += ["--patch", arm["patch"], effective_prompt]
             try:
                 result = dsh_run(run_args, run_home, timeout=timeout, extra_env=extra_env or None, cwd=workspace)
                 exit_code = result.returncode
@@ -465,6 +474,7 @@ def live(home, profile, task_file, seeds, timeout, refresh=False, credentials=Tr
                 run_home, arm["name"], task_name, seed,
                 workspace=workspace, eval_assets=eval_assets,
                 ledger_path=ledger_path, elapsed_s=elapsed, exit_code=exit_code,
+                run_nonce=run_nonce,
             )
             score_note = ""
             if out:
@@ -566,6 +576,12 @@ def main(argv):
     parser.add_argument("--timeout", type=int, default=1800, help="per-run timeout in seconds")
     parser.add_argument("--refresh", action="store_true", help="rebuild the isolated DSH_HOME first")
     parser.add_argument(
+        "--no-cache-bust",
+        dest="cache_bust",
+        action="store_false",
+        help="do not prepend a unique per-run nonce to the prompt (enabled by default to prevent cross-run KV prefix reuse)",
+    )
+    parser.add_argument(
         "--no-credentials",
         dest="credentials",
         action="store_false",
@@ -591,7 +607,8 @@ def main(argv):
         return live(args.dsh_home, args.profile, args.task_file, args.seeds, args.timeout,
                     refresh=args.refresh, credentials=args.credentials, arms=args.arms,
                     plugin=plugin, base_llm=args.base_llm,
-                    workspace_template=args.workspace_template, eval_assets=args.eval_assets)
+                    workspace_template=args.workspace_template, eval_assets=args.eval_assets,
+                    cache_bust=args.cache_bust)
     parser.print_help()
     return 2
 
