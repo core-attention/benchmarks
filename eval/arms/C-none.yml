@@ -1,0 +1,8 @@
+# ARM C — no compaction at all.
+#
+# Not a control: a ceiling probe. It measures how much over-compression costs, since
+# with compaction disabled nothing is ever forgotten until the provider refuses the
+# request outright. A task that fits in one window will look best here, which is why
+# C must never be used to claim a win.
+- id: compaction-basic
+  disabled: true

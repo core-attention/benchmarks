@@ -1,0 +1,38 @@
+# Shared base overlay: make a shell usable in the isolated headless profile.
+# Applied to EVERY arm, right after the provider-route overlay.
+#
+# WHY THIS FILE EXISTS
+#
+# A headless dsh run has no approval channel to escalate through. When the sandbox
+# runner itself is unusable on the host (e.g. `sandbox-exec: sandbox_apply: Operation
+# not permitted` on a host without usable seatbelt confinement), the provider fails
+# closed and refuses to run any command unconfined:
+#
+#   no sandbox backend is usable on this host; refusing to run the command unconfined
+#
+# The only honest mode that gives the agent a shell in a throwaway A/B workspace is
+# `danger-full-access`, and both rows below must agree:
+#   sandbox-policy.config.mode = danger-full-access
+#   approval.config.policy     = never
+#
+# Setting both is what makes `approval: never` true, which a headless run requires
+# (an `ask` policy is rejected automatically with no approval channel).
+#
+# WHAT THIS COSTS, stated plainly:
+#   * the agent's shell commands run UNCONFINED. A live run is an isolated DSH_HOME
+#     against a throwaway workspace, which is why this is acceptable for a pipeline
+#     validation run -- but a `--live` run in this checkout has no sandbox, and any
+#     claim to the contrary would be false.
+#   * `danger-full-access` is a deployment policy, not a policy knob under test, so
+#     it belongs in a shared base overlay next to the route. Put in an arm, it would
+#     make that arm differ in two ways at once and confound the comparison.
+#
+# HOW TO KNOW IT WORKED: composition proves nothing here -- a produced session must
+# NOT contain `no sandbox backend is usable`.
+- id: sandbox-policy
+  config:
+    mode: danger-full-access
+
+- id: approval
+  config:
+    policy: never

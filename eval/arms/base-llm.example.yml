@@ -1,0 +1,31 @@
+# Shared base overlay — SANITIZED EXAMPLE.
+#
+# Copy this file to `eval/arms/base-llm.local.yml` (gitignored) and fill in your own
+# provider route and model. It is applied FIRST, to every arm, so that arms differ
+# only by their compaction row and the comparison is not confounded by routing.
+#
+# WHY THIS FILE EXISTS
+#
+# An isolated headless profile falls back to the API-key route and needs the matching
+# credential env var. An account-grant credential file is not an API key, so that
+# route cannot resolve and every live run dies with a MISSING_CREDENTIAL error before
+# reaching the model.
+#
+# THE LEVER IS `agent-default-model`, NOT `llm`.
+#   - dsh-headless takes the route from the base row's default model:
+#       const selection = defaultModel.currentSelection()
+#       const agentOptions = { provider: selection.provider, model: selection.model }
+#   - `--dump-config-schema` agrees: entry `llm` resolves to
+#       { "status": "absent", "configRef": "#/$defs/unknownConfig" }
+#     while `agent-default-model` resolves to a real schema requiring
+#       ["provider", "model"].
+#   Patching `llm` is a no-op that looks like a fix.
+#
+# Provider routing that needs an API key (including custom OpenAI-compatible bases)
+# is configured on the `llm-pi-ai` row in your own local overlay; only the placeholder
+# keys are shown here. Never commit a real key, base URL, or provider name.
+- id: agent-default-model
+  config:
+    provider: your-provider
+    model: your-model
+    apiKeyEnv: YOUR_API_KEY_ENV

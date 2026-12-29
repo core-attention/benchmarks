@@ -1,0 +1,31 @@
+# ARM D — comparator template for the community `dsh-live-compact` plugin.
+#
+# A TEMPLATE, not a runnable arm by default. `dsh-live-compact` is a third-party
+# compaction backend distributed outside this repository under its own license; it
+# is NOT bundled here and is NOT installed by `dsh_ab.py`. It exists as an arm
+# definition so that a comparison against it differs from arm A by exactly this
+# overlay (the same discipline as A/B/C).
+#
+# To use it:
+#   1. Install the plugin into the A/B profile yourself, e.g.
+#        dsh plugin --profile <profile> add <dsh-live-compact-package>
+#      (or copy this file to eval/arms/D-live-compact.local.yml and point `name` at
+#      the package you installed).
+#   2. Copy this file to a gitignored `eval/arms/D-live-compact.local.yml`, replace
+#      the placeholder `name:` and tune `config:` to the plugin's real schema.
+#   3. Pass `--arms D-live-compact` to `dsh_ab.py --live` (and `--verify` will show
+#      whether the row composed).
+#
+# `compaction-basic` is disabled here for the same single-owner reason as arm B.
+# The row id `dsh-live-compact` is the conventional id for that plugin; if the
+# installed package registers under a different row id, change `id:` below.
+- id: compaction-basic
+  disabled: true
+
+- insert:
+    - id: dsh-live-compact
+      name: 'dsh-live-compact'
+      config:
+        # Fill in from the plugin's own docs. Kept minimal so the overlay stays
+        # reviewable; the defaults of the plugin apply to omitted keys.
+        enabled: true

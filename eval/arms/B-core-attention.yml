@@ -1,0 +1,55 @@
+# ARM B — Core Attention (`@core-attention/dsh`) replaces the shipped backend.
+#
+# `ctx.compaction` is a single-owner service: Cordis refuses a second registration,
+# and the headless template does NOT disable `compaction-basic` (only dsh-web-app
+# does). So the disable below is required for this arm to mount at all, and it is
+# the same thing the plugin's own bundle patch does — stated here explicitly so the
+# arm does not silently depend on that.
+#
+# Window: the 90K fusion preset — 8K core + 8K heavy + 8K mid + 0 light + 64K
+# verbatim work = 90,112 tokens. The summary tiers are what inflate the total cap,
+# and the gate is `windowCap * triggerRatio`, so shrinking them is what makes the
+# mechanism participate while keeping the verbatim work window at its sweet spot.
+#
+# `sessionScope: all` is set for isolated benchmark profiles: each A/B run is its
+# own throwaway session, so the `subagent`-only default (meant to keep a user's
+# main desktop session untouched) would leave the benchmark session unmanaged and
+# measure nothing. The ledger is enabled so `eval/ledger_metrics.py` can audit the
+# gate verdicts; its `path` stays empty (memory only) unless a run sets
+# `CORE_ATTENTION_LEDGER_PATH`.
+- id: compaction-basic
+  disabled: true
+
+- insert:
+    - id: core-attention-compaction
+      name: '@core-attention/dsh'
+      config:
+        window:
+          coreMemory: 8192
+          heavy: 8192
+          mid: 8192
+          light: 0
+          work: 65536
+        auto: true
+        localFold: true
+        preset: fusion
+        observeOnly: false
+        guards:
+          minPrefixTokens: 0
+          retainTailTokens: 8192
+          stopLineTokens: 131072
+          protectReasoningPrefix: true
+        offload:
+          enabled: true
+          thresholdTokens: 12000
+          errorThresholdTokens: 8000
+          hardCharLimit: 200000
+        sessionScope: all
+        disabledWorkspaces: []
+        recall:
+          enabled: true
+          topK: 8
+          injectTopK: 3
+          maxBlockTokens: 512
+        ledger:
+          enabled: true

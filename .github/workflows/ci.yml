@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: selftest (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Offline session metrics selftest
+        run: python3 eval/dsh_session_metrics.py --selftest
+
+      - name: Offline gate replay selftest
+        run: python3 eval/dsh_gate_replay.py --selftest
+
+      - name: Ledger metrics selftest
+        run: python3 eval/ledger_metrics.py --selftest
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v

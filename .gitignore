@@ -10,3 +10,6 @@ data/
 .DS_Store
 .env
 .env.*
+eval/arms/*.local.yml
+eval/results/
+generated_tasks/

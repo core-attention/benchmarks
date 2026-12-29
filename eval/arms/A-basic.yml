@@ -1,0 +1,7 @@
+# ARM A — the shipped cliff-compaction backend (the real opponent).
+#
+# An empty overlay list is not a no-op accident: it is the control. The headless
+# profile template leaves `compaction-basic` ENABLED, so arm A is what dsh does with
+# no context-management plugin at all. Kept as a file so that every arm is a
+# reviewable, diffable artifact and the treatment is exactly one overlay.
+[]
