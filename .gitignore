@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+results/
+data/
+*.zip
+*.jsonl
+*.jsonl.*
+.DS_Store
+.env
+.env.*
