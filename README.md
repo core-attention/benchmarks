@@ -4,11 +4,43 @@ Reproducible evaluation harness, synthetic long-horizon tasks, gate-replay tools
 
 Everything here is **standard-library Python** (3.10+); no third-party packages are needed to run the selftests or the unit tests.
 
+## Published Results (Versioned)
+
+All paired runs below were executed on **DeepSeek V4.1 Flash (1214)** under isolated DeepSeek Harness (`dsh 0.3.0-rc.2`) profiles, fresh workspaces per arm, deterministic grading, and zero-spill/cache-busted nonces (`smoke_clean`, `ultra_clean`).
+
+### 1. Version Tracking Summary (`@core-attention/dsh`)
+
+| Core Attention Version | Suite (Window / Raw Scale) | Score | Wall Time | Peak Prompt | Uncached Input | Total Input | Cache Hit | Compactions & Recall | Report |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| **`v0.1.0` / `v0.1.1`** (`90K fusion`) | `pilot24` (128K window, 10-stage coding, 21 hidden tests) | **21/21 (100%)** | **135.0s** | 57,544 | **39,545** | **1,528,185** | 97.41% | `0` LLM compactions (`prune: 4`) | [pilot24-128k-report.md](./reports/pilot24-128k-report.md) |
+| **`v0.1.0` / `v0.1.1`** (`90K fusion`) | `smoke_clean` (1M window, 318K stream, 12 delayed needles) | **12/12 (100%)** | **34.2s** | **66,939** | **61,758** | **909,118** | 93.21% | `0` LLM compactions (`prune: 16`); `search_history: 8` | [long-forensics-1m-report.md](./reports/long-forensics-1m-report.md) |
+| **`v0.1.0` / `v0.1.1`** (`90K fusion`) | `ultra_clean` (1M window, **1.8M** stream >1M limit, 12 needles) | **12/12 (100%)** | **184.4s** | 187,519 | 755,733 | 10,879,765 | 93.05% | **4 `demote→MID` + 2 `merge→HEAVY`** (`llm_calls: 0`, `failed: 0`); `search_history: 32`, `read_history: 1` | [long-forensics-1m-report.md](./reports/long-forensics-1m-report.md) |
+
+### 2. Paired Multi-Arm Comparison (`v0.1.0` / `v0.1.1` vs Competitors)
+
+| Suite & Scale | Arm | Exit | Score | Wall Time | Peak Prompt | Uncached Input | Total Input | Cache Hit | Steps / Notes |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **`pilot24`** (128K coding) | **`B-core-attention`** (`v0.1.0`, 90K) | **0** | **21/21 (100%)** | **135.0s** | 57,544 | **39,545** | **1,528,185** | 97.41% | 39 steps, 0 LLM compactions |
+| **`pilot24`** (128K coding) | `B-core-attention-tight` (`v0.1.0`, 57K) | **0** | **21/21 (100%)** | 148.4s | 56,624 | 39,734 | 1,884,982 | **97.89%** | 46 steps, 0 LLM compactions |
+| **`pilot24`** (128K coding) | `A-basic` (`compaction-basic`) | 0 | 20/21 (95.2%) | 201.7s | 49,842 | 189,109 | 2,110,645 | 91.04% | 57 steps, 2 native compactions |
+| **`pilot24`** (128K coding) | `D-live-compact` (`v1.3.5`) | 0 | 18/21 (85.7%) | 179.7s | 49,689 | 128,687 | 1,661,103 | 92.25% | 51 steps, 1 native compaction |
+| **`pilot24`** (128K coding) | `C-none` (no compaction) | **1 (OOM)** | 21/21\* | 166.2s | 133,568 | 115,252 | 4,650,548 | 97.52% | Crashed (`CONTEXT_WINDOW_EXCEEDED`) on final turn |
+| **`smoke_clean`** (1M, 318K) | **`B-core-attention`** (`v0.1.1`, 90K) | **0** | **12/12 (100%)** | **34.2s** | **66,939** | **61,758** | **909,118** | 93.21% | **24 steps**, `search_history: 8` |
+| **`smoke_clean`** (1M, 318K) | `A-basic` (uncompacted <1M) | 0 | 12/12 (100%) | 38.3s | 318,523 | 313,571 | 3,744,483 | 91.63% | 20 steps, 0 compactions |
+| **`smoke_clean`** (1M, 318K) | `D-live-compact` (`v1.3.5`) | 0 | 12/12 (100%) | 94.0s | 111,268 | 105,140 | 3,059,380 | **96.56%** | 56 steps, `live_compact_context: 36` |
+| **`ultra_clean`** (1M, **1.8M**) | **`B-core-attention`** (`v0.1.1`, 90K) | **0** | **12/12 (100%)** | **184.4s** | 187,519 | 755,733 | 10,879,765 | 93.05% | **101 steps**, clean (0 host probes), 6 zero-LLM folds (`4 MID + 2 HEAVY`), `search_history: 32` + `read_history: 1` |
+| **`ultra_clean`** (1M, **1.8M**) | `D-live-compact` (`v1.3.5`) | **0** | 12/12 (100%) | 273.6s | **154,021** | **145,730** | **10,112,834** | **98.56%** | 142 steps, `live_compact_context: 139` (probed `$DSH_HOME` listing) |
+| **`ultra_clean`** (1M, **1.8M**) | `A-basic` (`compaction-basic`) | 0 | 12/12\* (invalid) | 266.7s | 795,941 | 1,845,386 | 41,499,018 | 95.55% | 103 steps, bypassed rules via `zstd -dc` on host session log |
+| **`ultra_clean`** (1M, **1.8M**) | `C-none` (no compaction) | **1 (OOM)** | **0/12** | 169.7s | 1,025,563 | 1,022,681 | 27,993,561 | 96.35% | Crashed at shard 54/88 (`1,061,226 > 1,048,576` max limit) |
+
+> *Notes:* See [pilot24-128k-report.md](./reports/pilot24-128k-report.md) and [long-forensics-1m-report.md](./reports/long-forensics-1m-report.md) for full run nonces, forensic audits, and trade-off analysis (including why fixed 90K `fusion` incurred 6 prefix resets on 1M models and how the planned `auto` / `ultra` preset targets `<260K` uncached input in future versions).
+
 ## Layout
 
-- `tasks/` — synthetic long-horizon benchmark generators with planted constraints & needles, plus the deterministic hidden-unittest evaluator
-  - `tasks/taskgen.py` — task generator (`python3 -m tasks.taskgen`)
+- `tasks/` — synthetic long-horizon benchmark generators with planted constraints & needles, plus deterministic evaluators
+  - `tasks/taskgen.py` — 10-stage telemetry-pipeline task generator (`python3 -m tasks.taskgen`)
   - `tasks/evaluator.py` — hidden-test + constraint checker (`python3 -m tasks.evaluator`)
+  - `tasks/long_forensics.py` — chained-shard delayed-audit forensics generator & grader (`python3 -m tasks.long_forensics`)
   - `tasks/tokens.py` — CJK-aware token estimation
 - `eval/` — offline analyzers and the multi-arm A/B runner
   - `eval/dsh_session_metrics.py` — per-session metrics from recorded DeepSeek Harness logs (usage, cache-hit ratio, compactions, re-exploration, prompt growth curve)
