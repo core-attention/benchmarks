@@ -14,9 +14,10 @@ All paired runs below were executed on **DeepSeek V4.1 Flash (1214)** under isol
 |---|---|---:|---:|---:|---:|---:|---:|---|---|
 | **`v0.1.0` / `v0.1.1`** (`90K fusion`) | `pilot24` (128K window, 10-stage coding, 21 hidden tests) | **21/21 (100%)** | **135.0s** | 57,544 | **39,545** | **1,528,185** | 97.41% | `0` LLM compactions (`prune: 4`) | [pilot24-128k-report.md](./reports/pilot24-128k-report.md) |
 | **`v0.1.0` / `v0.1.1`** (`90K fusion`) | `smoke_clean` (1M window, 318K stream, 12 delayed needles) | **12/12 (100%)** | **34.2s** | **66,939** | **61,758** | **909,118** | 93.21% | `0` LLM compactions (`prune: 16`); `search_history: 8` | [long-forensics-1m-report.md](./reports/long-forensics-1m-report.md) |
-| **`v0.1.0` / `v0.1.1`** (`90K fusion`) | `ultra_clean` (1M window, **1.8M** stream >1M limit, 12 needles) | **12/12 (100%)** | **184.4s** | 187,519 | 755,733 | 10,879,765 | 93.05% | **4 `demote→MID` + 2 `merge→HEAVY`** (`llm_calls: 0`, `failed: 0`); `search_history: 32`, `read_history: 1` | [long-forensics-1m-report.md](./reports/long-forensics-1m-report.md) |
-| **`v0.1.0` / `v0.1.1` (embedding hybrid)** | `smoke_clean` (1M, 318K, local oMLX `Qwen3-Embedding-4B`) | **12/12 (100%)** | 84.8s | 77,319 | 77,826 | 1,146,626 | 93.21% | Fail-open verified on 16KB clip cliff; see retrieval table below | [hybrid-embedding-omlx-report.md](./reports/hybrid-embedding-omlx-report.md) |
-| **`v0.1.0` / `v0.1.1` (embedding hybrid)** | Controlled Retrieval (`48` docs, ZH→EN semantic + exact code, `maxInputChars=2048`, `dims=1024`) | **R@1 100% / MRR 1.000** (vs BM25 **0%** ZH→EN) | **45.5ms** warm query | — | — | — | — | `0` timeouts, `0` fallbacks on local oMLX `Qwen3-Embedding-4B` | [hybrid-embedding-omlx-report.md](./reports/hybrid-embedding-omlx-report.md) |
+| **`v0.1.0` / `v0.1.1`** (`90K fusion`) | `ultra_clean` (1M window, **1.8M** stream >1M limit, 12 needles) | **12/12 (100%)** | **184.3s** | 187,519 | 755,733 | 10,879,765 | 93.05% | **4 `demote→MID` + 2 `merge→HEAVY`** (`llm_calls: 0`, `failed: 0`); `search_history: 32`, `read_history: 1` | [long-forensics-1m-report.md](./reports/long-forensics-1m-report.md) |
+| **`v0.1.1` (`256K` / `512K` window sweep)** | `ultra_clean` (1M window, **1.8M** stream >1M limit, 12 needles) | **12/12 (100%)** | **184.5s** (`512K`) / 200.4s (`256K`) | 267,283 | **265,703** (**−64.8%**) | 14,436,491 (`512K`) | **98.16%–98.47%** | `0` prefix-resetting folds; `search_history: 22–26`; `CostEq: 1.72M` (`512K`) | [hybrid-embedding-omlx-report.md](./reports/hybrid-embedding-omlx-report.md) |
+| **`v0.1.1` (`90K` → `256K` window sweep)** | `semantic_zh_en` (1M window, 110K stream, ZH queries → EN postmortems, pure BM25) | **12/12 (100%)** | **80.9s** *(vs 206.1s at 90K, **−60.7%**)* | **102,310** | **99,185** *(**−78.4%**)* | **4,249,201** *(**−58.2%**)* | **97.67%** | `0` folds (`search_history: 28` vs `72` at 90K); `CostEq: 0.53M` (**−64.2%**) | [hybrid-embedding-omlx-report.md](./reports/hybrid-embedding-omlx-report.md) |
+| **`v0.1.0` / `v0.1.1` (embedding hybrid)** | Controlled Retrieval (`48` docs, ZH→EN semantic + exact code, live oMLX `Qwen3-Embedding-4B`, `dims=1024`) | **R@1 100% / MRR 1.000** (vs BM25 **0%** ZH→EN) | **45.5ms** warm query | — | — | — | — | `0` timeouts, `0` fallbacks; distinct-token throughput curve (`512–15,120` chars) measured | [hybrid-embedding-omlx-report.md](./reports/hybrid-embedding-omlx-report.md) |
 
 ### 2. Paired Multi-Arm Comparison (`v0.1.0` / `v0.1.1` vs Competitors)
 
@@ -30,7 +31,9 @@ All paired runs below were executed on **DeepSeek V4.1 Flash (1214)** under isol
 | **`smoke_clean`** (1M, 318K) | **`B-core-attention`** (`v0.1.1`, 90K) | **0** | **12/12 (100%)** | **34.2s** | **66,939** | **61,758** | **909,118** | 93.21% | **24 steps**, `search_history: 8` |
 | **`smoke_clean`** (1M, 318K) | `A-basic` (uncompacted <1M) | 0 | 12/12 (100%) | 38.3s | 318,523 | 313,571 | 3,744,483 | 91.63% | 20 steps, 0 compactions |
 | **`smoke_clean`** (1M, 318K) | `D-live-compact` (`v1.3.5`) | 0 | 12/12 (100%) | 94.0s | 111,268 | 105,140 | 3,059,380 | **96.56%** | 56 steps, `live_compact_context: 36` |
-| **`ultra_clean`** (1M, **1.8M**) | **`B-core-attention`** (`v0.1.1`, 90K) | **0** | **12/12 (100%)** | **184.4s** | 187,519 | 755,733 | 10,879,765 | 93.05% | **101 steps**, clean (0 host probes), 6 zero-LLM folds (`4 MID + 2 HEAVY`), `search_history: 32` + `read_history: 1` |
+| **`ultra_clean`** (1M, **1.8M**) | **`B-core-attention`** (`v0.1.1`, 90K) | **0** | **12/12 (100%)** | **184.3s** | 187,519 | 755,733 | 10,879,765 | 93.05% | **101 steps**, clean (0 bypass), 6 zero-LLM folds (`4 MID + 2 HEAVY`), `search_history: 32` |
+| **`ultra_clean`** (1M, **1.8M**) | **`B-core-attention-256k`** (`v0.1.1`, 256K) | **0** | **12/12 (100%)** | 200.4s | 267,070 | **265,703** | 17,400,807 | **98.47%** | 120 steps, clean (0 bypass), `0` folds, `search_history: 26` |
+| **`ultra_clean`** (1M, **1.8M**) | **`B-core-attention-512k`** (`v0.1.1`, 512K) | **0** | **12/12 (100%)** | **184.5s** | 267,283 | **265,867** | 14,436,491 | 98.16% | 108 steps, clean (0 bypass), `0` folds, `search_history: 22`, lowest CA `CostEq (1.72M)` |
 | **`ultra_clean`** (1M, **1.8M**) | `D-live-compact` (`v1.3.5`) | **0** | 12/12 (100%) | 273.6s | **154,021** | **145,730** | **10,112,834** | **98.56%** | 142 steps, `live_compact_context: 139` (probed `$DSH_HOME` listing) |
 | **`ultra_clean`** (1M, **1.8M**) | `A-basic` (`compaction-basic`) | 0 | 12/12\* (invalid) | 266.7s | 795,941 | 1,845,386 | 41,499,018 | 95.55% | 103 steps, bypassed rules via `zstd -dc` on host session log |
 | **`ultra_clean`** (1M, **1.8M**) | `C-none` (no compaction) | **1 (OOM)** | **0/12** | 169.7s | 1,025,563 | 1,022,681 | 27,993,561 | 96.35% | Crashed at shard 54/88 (`1,061,226 > 1,048,576` max limit) |
@@ -118,6 +121,8 @@ Arms (`eval/arms/`):
 | `A-basic` | `A-basic.yml` | Shipped `compaction-basic` (the opponent) |
 | `B-core-attention` | `B-core-attention.yml` | `@core-attention/dsh`, 90K fusion preset (`sessionScope: all`) |
 | `B-core-attention-tight` | `B-core-attention-tight.yml` | Tight-window ablation (`work: 32768`) |
+| `B-core-attention-256k` | `B-core-attention-256k.yml` | Large-window 256K preset (`work: 229376`, `stopLineTokens: 800000`) for 1M models |
+| `B-core-attention-512k` | `B-core-attention-512k.yml` | Ultra-window 512K preset (`work: 458752`, `stopLineTokens: 850000`) for 1M models |
 | `C-none` | `C-none.yml` | `compaction-basic` disabled (raw window ceiling probe) |
 | `D-live-compact` | `D-live-compact.yml` | Comparator **template** for the community `dsh-live-compact` plugin |
 

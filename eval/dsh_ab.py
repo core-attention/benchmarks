@@ -96,6 +96,18 @@ ARMS = [
         "expect": {"compaction-basic": {"present": True, "disabled": True}, "core-attention-compaction": {"present": True, "disabled": False}},
     },
     {
+        "name": "B-core-attention-256k",
+        "patch": os.path.join(ARMS_DIR, "B-core-attention-256k.yml"),
+        "desc": "Core Attention, 256K large-window ablation (work: 229376, cap: 262144)",
+        "expect": {"compaction-basic": {"present": True, "disabled": True}, "core-attention-compaction": {"present": True, "disabled": False}},
+    },
+    {
+        "name": "B-core-attention-512k",
+        "patch": os.path.join(ARMS_DIR, "B-core-attention-512k.yml"),
+        "desc": "Core Attention, 512K large-window ablation (work: 458752, cap: 516096)",
+        "expect": {"compaction-basic": {"present": True, "disabled": True}, "core-attention-compaction": {"present": True, "disabled": False}},
+    },
+    {
         "name": "C-none",
         "patch": os.path.join(ARMS_DIR, "C-none.yml"),
         "desc": "no compaction (ceiling probe, NOT a control)",

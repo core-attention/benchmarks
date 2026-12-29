@@ -1,0 +1,41 @@
+# ARM B (512K ablation) — Core Attention (`@core-attention/dsh`) with ~512K window cap.
+#
+# Window: 8K core + 16K heavy + 32K mid + 0 light + 448K verbatim work = 516,096 tokens.
+# `guards.stopLineTokens` is raised to 850,000 for 1M-class models.
+- id: compaction-basic
+  disabled: true
+
+- insert:
+    - id: core-attention-compaction
+      name: '@core-attention/dsh'
+      config:
+        window:
+          coreMemory: 8192
+          heavy: 16384
+          mid: 32768
+          light: 0
+          work: 458752
+        growthFloorTokens: 32768
+        auto: true
+        localFold: true
+        preset: fusion
+        observeOnly: false
+        guards:
+          minPrefixTokens: 0
+          retainTailTokens: 24576
+          stopLineTokens: 850000
+          protectReasoningPrefix: true
+        offload:
+          enabled: true
+          thresholdTokens: 24000
+          errorThresholdTokens: 12000
+          hardCharLimit: 200000
+        sessionScope: all
+        disabledWorkspaces: []
+        recall:
+          enabled: true
+          topK: 8
+          injectTopK: 3
+          maxBlockTokens: 512
+        ledger:
+          enabled: true
