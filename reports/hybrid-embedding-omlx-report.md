@@ -1,7 +1,7 @@
 # Parameter Cross-Matrix & Local oMLX Hybrid Embedding Benchmark
 
 > Date: 2026-12-30  
-> Core Attention Baseline: **`v0.1.0` / `v0.1.1`** + post-`v0.1.1` char-budgeted batching (`DEFAULT_BATCH_SIZE=8`, `DEFAULT_MAX_BATCH_CHARS=24000`, `DEFAULT_MAX_INPUT_CHARS=16000` unclipped)  
+> Core Attention Baseline: **`v0.1.0` / `v0.1.1`** + post-`v0.1.1` hybrid pipeline fixes (length-bucketed padded-budget batching `DEFAULT_BATCH_SIZE=8` / `DEFAULT_MAX_BATCH_CHARS=24000` with unclipped `DEFAULT_MAX_INPUT_CHARS=16000`, single-flight `activeFlush`, `tool/result/pruned` dedup, turn/compaction-gated Channel-1 recall, and cross-lingual salient-outlier `excerpt()`)  
 > Chat Model: **DeepSeek V4.1 Flash (1214)** (`1M` window)  
 > Local Embedding Endpoint: Apple Silicon **oMLX** (`/v1/embeddings`, models `Qwen3-Embedding-0.6B-MLX-4bit-DWQ` & `Qwen3-Embedding-4B-MLX-4bit-DWQ`, MRL `dimensions: 1024`, `vectorWeight: 0.6`, `rrfK: 60`)
 
@@ -74,13 +74,18 @@ All runs below used **DeepSeek V4.1 Flash (1214)** (`1M` context window), cache-
 | **`B-core-attention`** (`90K` BM25) | `76953b23095a` | ✅ 0 bypass | 12/12 (100%) | 206.1s | 113 | 132,869 | 458,296 | 10,158,904 | 95.49% | 1.48M | 4 folds (`3 MID + 1 HEAVY`), `search: 72` (agent translated ZH → EN retries) |
 | **`B-core-attention-256k`** (`256K` BM25) | `b33975e76266` | ✅ 0 bypass | **12/12 (100%)** | **80.9s (−60.7%)** | **64 (−43.4%)** | **102,310** | **99,185 (−78.4%)** | **4,249,201 (−58.2%)** | **97.67%** | **0.53M (−64.2%)** | **`0` folds**, `search: 28` |
 | `B-core-attention` (`90K` + oMLX Hybrid `b=16, t=15s`, unclipped 16KB) | `d0d1468f7421` | ✅ 0 bypass | 11/12 (91.7%) | 339.6s | 122 | 186,364 | 780,291 | 13,786,371 | 94.34% | 2.13M | 6 folds, `search: 122`; 16KB×16 batches timed out → BM25 fail-open |
-| `B-core-attention-256k` (`256K` + oMLX **`0.6B`** Hybrid, `maxBatchChars=24K, t=30s`, unclipped 16KB) | `9d5191fc4243` | ✅ 0 bypass | `exit=124` (900s cap) | 900.0s\* | 70 | — | 145,038 | 5,628,558 | 97.42% | — | **29/29 real RRF hits (`0` timeouts, `0` BM25 fallbacks!)**; first ZH query ranked exact Tokyo EN shard (`seq=19`) #1; *708.2s spent in per-step `_injectRecallBlock` synchronous embedding + duplicate `compaction/prune` copies* |
+| **`B-core-attention-256k`** (`256K` + oMLX **`0.6B`** Hybrid, **post-fix**, `maxBatchChars=24K, t=45s`, unclipped 16KB) | `0719ea44c935` | ✅ **0 bypass** | **12/12 (100%)** | 309.2s\* | **46** | **100,919** | **96,866** | **2,714,978** | 96.43% | **0.37M** | **15/15 real RRF (`0` fallbacks, `0` timeouts), `read_history: 0`**, `9/15` surfaced English postmortem directly in `search_history` excerpt (`−30.2%` CostEq vs `256K` BM25, `−75.0%` vs `90K` BM25) |
+| `B-core-attention-256k` (`256K` + oMLX `0.6B` Hybrid, pre-fix, `maxBatchChars=24K, t=30s`, unclipped 16KB) | `9d5191fc4243` | ✅ 0 bypass | `exit=124` (900s cap) | 900.0s | 70 | — | 145,038 | 5,628,558 | 97.42% | — | 29/29 real RRF (`0` fallbacks), but pre-fix per-step `_injectRecallBlock` + duplicate pruned copies burned `708.2s` during ingestion |
 | `B-core-attention-256k` (`256K` + oMLX `4B` Hybrid `b=8, t=30s`, unclipped 16KB) | `00d7973c6742` | ❌ **Invalid** (`zstd` log read) | 12/12\* | 210.4s | 58 | 87,933 | 80,560 | 3,460,272 | 97.67% | 0.45M | First ZH `search_history` timed out at 30s (`8×8.9K tok`) → BM25 fallback missed → agent read host `.zstd` log |
 
-> **Three Concrete Bottlenecks Surfaced by the Live `0.6B` E2E Run (`RRF=29/29, 0 fallbacks`)**:
-> 1. **Per-step synchronous `_injectRecallBlock`**: `orchestrator.ts` called `searchAsync()` on every single step (`1..25`) even before any compaction occurred or the user prompt changed, burning `708.2s` synchronously embedding shards during ingestion (while the entire 45-step audit search phase took only `187.4s`).
-> 2. **Duplicate indexing of DSH `compaction/prune` copies**: DSH emits a second `tool/result` event whose `sourceEventSeqs` points to the original `tool/result` (not `tool/call`), causing `LogIndex` to embed both the `18.5KB` raw shard and its `5.2KB` pruned copy.
-> 3. **Literal-only `excerpt()` on cross-lingual hits**: When `0.6B` ranked the exact English postmortem (`seq=19`) #1 for a Chinese query, `excerpt()` fell back to `text.slice(0, 700)` (JSON header) because no Chinese substring appeared in the English shard, forcing follow-up `read_history` calls.
+*\*Phase breakdown of the verified `309.2s` post-fix `0.6B` E2E run: **Phase 1 (24-shard ingestion) = `58.0s`** (down from `708.2s` pre-fix — **12.2× faster**); **Phase 2 (single-flight 24×16KB local 0.6B embedding + 15 RRF queries + final JSON audit) = `246.1s`** (~220s physical Apple Silicon 0.6B prefill of ~215K unclipped JSON tokens + ~26s LLM/audit).*
+
+> **Five Verified Engineering Fixes That Unlocked `900s (0/12)` → `309.2s (12/12, 0.37M CostEq)`**:
+> 1. **Turn/compaction-gated Channel-1 `_injectRecallBlock`** (`orchestrator.ts`): only refreshes Channel-1 recall on a new `user/message` or after a compaction/offload transition (cut 24-shard ingestion from `708.2s` → `58.0s`).
+> 2. **Skip DSH `compaction/prune` duplicate `tool/result` copies** (`dsh-log-port.ts`): maps pruned replacement events (whose `sourceEventSeqs` points to another `tool/result`) to `tool/result/pruned` so `LogIndex` embeds each raw shard once.
+> 3. **Cross-lingual salient-outlier `excerpt()`** (`log-index.ts`): when literal substring match finds no hit (ZH query → EN shard), preserves a 160-char header + surfaces the highest-salience outlier prose line (`Postmortem note:` directly inside `search_history`, reducing `read_history` calls to **`0`**).
+> 4. **Single-flight `activeFlush` lock** (`hybrid.ts`): parallel `search_history` tool calls emitted in the same assistant step share one pending flush instead of stampeding the embedding server with duplicate batches.
+> 5. **Length-bucketed padded-budget batching** (`hybrid.ts`): sorts pending docs by clipped length and bounds `(chunk.length + 1) × maxDocChars <= maxBatchChars`, preventing mixed `[50B, 50B, 15KB]` batches from triggering a `2.2×` sequence-padding latency blowup (`18.2s` solo → `39.9s` mixed on local MLX).
 
 > **Forensic Integrity Note**: `semantic_zh_en` on `256K + oMLX Hybrid (b=8, t=30s)` is explicitly disqualified above because the session audit detected a host session-log read (`zstd -dc ../sessions/...`) after the first Chinese `search_history` fell back to BM25 on a 30s timeout.
 

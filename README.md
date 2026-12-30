@@ -1,5 +1,7 @@
 # Core Attention Benchmarks
 
+[English](./README.md) | [简体中文](./README.zh-CN.md)
+
 Reproducible evaluation harness, synthetic long-horizon tasks, gate-replay tools, and A/B comparison reports for [Core Attention](https://github.com/core-attention/core-attention).
 
 Everything here is **standard-library Python** (3.10+); no third-party packages are needed to run the selftests or the unit tests.
@@ -17,9 +19,33 @@ All paired runs below were executed on **DeepSeek V4.1 Flash (1214)** under isol
 | **`v0.1.0` / `v0.1.1`** (`90K fusion`) | `ultra_clean` (1M window, **1.8M** stream >1M limit, 12 needles) | **12/12 (100%)** | **184.3s** | 187,519 | 755,733 | 10,879,765 | 93.05% | **4 `demote→MID` + 2 `merge→HEAVY`** (`llm_calls: 0`, `failed: 0`); `search_history: 32`, `read_history: 1` | [long-forensics-1m-report.md](./reports/long-forensics-1m-report.md) |
 | **`v0.1.1` (`256K` / `512K` window sweep)** | `ultra_clean` (1M window, **1.8M** stream >1M limit, 12 needles) | **12/12 (100%)** | **184.5s** (`512K`) / 200.4s (`256K`) | 267,283 | **265,703** (**−64.8%**) | 14,436,491 (`512K`) | **98.16%–98.47%** | `0` prefix-resetting folds; `search_history: 22–26`; `CostEq: 1.72M` (`512K`) | [hybrid-embedding-omlx-report.md](./reports/hybrid-embedding-omlx-report.md) |
 | **`v0.1.1` (`90K` → `256K` window sweep)** | `semantic_zh_en` (1M window, 110K stream, ZH queries → EN postmortems, pure BM25) | **12/12 (100%)** | **80.9s** *(vs 206.1s at 90K, **−60.7%**)* | **102,310** | **99,185** *(**−78.4%**)* | **4,249,201** *(**−58.2%**)* | **97.67%** | `0` folds (`search_history: 28` vs `72` at 90K); `CostEq: 0.53M` (**−64.2%**) | [hybrid-embedding-omlx-report.md](./reports/hybrid-embedding-omlx-report.md) |
-| **`v0.1.0` / `v0.1.1` (embedding hybrid)** | Controlled Retrieval (`48` docs, ZH→EN semantic + exact code, live oMLX `0.6B` vs `4B`, `dims=1024`) | **R@1 100% / MRR 1.000** (`0.6B` & `4B` vs BM25 **0%** ZH→EN) | **`17.7ms`** (`0.6B`) / `45.5ms` (`4B`) | — | — | — | — | `0.6B` is **8.2× faster** total (`1.71s` vs `14.0s`) and hits **29/29 live RRF (`0` fallbacks)** on unclipped 16KB E2E shards | [hybrid-embedding-omlx-report.md](./reports/hybrid-embedding-omlx-report.md) |
+| **`v0.1.2-dev` (`256K` + oMLX `0.6B` Hybrid)** | `semantic_zh_en` (1M window, 110K stream, ZH→EN, unclipped 16KB, post-fix) | **12/12 (100%)** | 309.2s *(58s ingest + ~220s local 0.6B prefill)* | **100,919** | **96,866** | **2,714,978** *(**−73.3%** vs 90K BM25)* | 96.43% | **15/15 real RRF (`0` fallbacks), `read_history: 0`, `46` steps**, lowest **`CostEq: 0.37M`** (**−30.2%** vs 256K BM25) | [hybrid-embedding-omlx-report.md](./reports/hybrid-embedding-omlx-report.md) |
 
-### 2. Paired Multi-Arm Comparison (`v0.1.0` / `v0.1.1` vs Competitors)
+### 2. Hybrid Embedding Retrieval Quality & Local oMLX Throughput (`0.6B` vs `4B`)
+
+#### 2.1 Controlled Retrieval Quality (`48` docs: `12` English postmortems + `36` distractors, `dimensions=1024`)
+
+| Track | Retriever / Model | Recall@1 | Recall@3 | MRR | Avg Query Latency | Total 48-Doc + 24-Query Time | Warnings / Fallbacks |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **A. Cross-Lingual ZH → EN** (0 lexical overlap) | Pure BM25 (`v0.1.1`) | 0/12 (0.0%) | 0/12 | 0.000 | 0.1 ms | <0.01 s | 0 |
+| **A. Cross-Lingual ZH → EN** | **Hybrid RRF + oMLX `Qwen3-Embedding-0.6B-MLX-4bit-DWQ`** | **12/12 (100.0%)** | **12/12** | **1.000** | **124.2 ms** *(incl. 1.11s cold index)* | **1.71 s** *(8.2× faster)* | **0** |
+| **A. Cross-Lingual ZH → EN** | Hybrid RRF + oMLX `Qwen3-Embedding-4B-MLX-4bit-DWQ` | 12/12 (100.0%) | 12/12 | 1.000 | 1,081.7 ms | 14.00 s | 0 |
+| **B. Exact Identifier / Code** (warm vectors) | **Hybrid RRF + oMLX `Qwen3-Embedding-0.6B-MLX-4bit-DWQ`** | **12/12 (100.0%)** | **12/12** | **1.000** | **17.7 ms** *(2.6× faster)* | **1.71 s** | **0** |
+| **B. Exact Identifier / Code** (warm vectors) | Hybrid RRF + oMLX `Qwen3-Embedding-4B-MLX-4bit-DWQ` | 12/12 (100.0%) | 12/12 | 1.000 | 45.5 ms | 14.00 s | 0 |
+
+#### 2.2 Local Apple Silicon oMLX Distinct-Token Throughput & Latency Scaling (`dimensions=1024`)
+
+| Input Chars / Doc | Prompt Tokens (JSON) | `0.6B` (`batch=1`) | `0.6B` Throughput | `4B` (`batch=1`) | `4B` Throughput | `0.6B` Speedup | `0.6B` `batch=4 / 8` |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| Cold wake-up (`5 tok`) | `5` | **0.91 s** | — | ~3.4 s | — | **3.7×** | — |
+| `512` | `299` | **0.15 s** | **`1,991 tok/s`** | 1.01 s | 295 tok/s | **6.8×** | — |
+| `1,024` | `600` | **0.28 s** | **`2,112 tok/s`** | 1.85 s | 324 tok/s | **6.5×** | — |
+| `2,048` | `1,206` | **0.60 s** | **`2,018 tok/s`** | 3.86 s | 312 tok/s | **6.5×** | **2.39 s** / **4.73 s** |
+| `4,096` | `2,414` | **1.54 s** | **`1,569 tok/s`** | 8.20 s | 294 tok/s | **5.3×** | **6.76 s** / **13.78 s** |
+| `8,192` | `4,832` | **3.91 s** | **`1,237 tok/s`** | 20.30 s | 238 tok/s | **5.2×** | — |
+| **`15,120` (unclipped)** | **`8,952`** | **11.43 s** | **`783 tok/s`** | 46.62 s | 192 tok/s | **4.1×** | **23.46 s** (`b=2`) / **46.33 s** (`b=4`) |
+
+### 3. Paired Multi-Arm Comparison (`v0.1.0` / `v0.1.1` vs Competitors)
 
 | Suite & Scale | Arm | Exit | Score | Wall Time | Peak Prompt | Uncached Input | Total Input | Cache Hit | Steps / Notes |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
