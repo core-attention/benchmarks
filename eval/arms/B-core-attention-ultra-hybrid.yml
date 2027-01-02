@@ -1,0 +1,50 @@
+# ARM B-ultra-hybrid — same as `B-core-attention-ultra.yml`, plus hybrid recall.
+#
+# Identical to the `ultra` arm except `recall.embedding` switches Core Attention's
+# recall from zero-config BM25 to BM25 + OpenAI-compatible embedding vectors fused
+# via reciprocal-rank fusion (RRF). This is what makes cross-lingual
+# (Chinese question -> English postmortem) recall possible when there is zero
+# lexical overlap between the query and the stored prose.
+#
+# The embedding endpoint is a local OpenAI-compatible server; no secret is written
+# here. `apiKeyEnv: CORE_ATTENTION_EMBEDDING_API_KEY` names the environment variable
+# the host reads the key from (leave the key itself out of this file, always).
+- id: compaction-basic
+  disabled: true
+
+- insert:
+    - id: core-attention-compaction
+      name: '@core-attention/dsh'
+      config:
+        preset: ultra
+        auto: true
+        localFold: true
+        observeOnly: false
+        guards:
+          minPrefixTokens: 0
+          protectReasoningPrefix: true
+          # 0 = auto-derived from the effective model window (v0.3.0).
+          stopLineTokens: 0
+        offload:
+          enabled: true
+          thresholdTokens: 12000
+          errorThresholdTokens: 8000
+          hardCharLimit: 200000
+        sessionScope: all
+        disabledWorkspaces: []
+        recall:
+          enabled: true
+          topK: 8
+          injectTopK: 3
+          maxBlockTokens: 512
+          embedding:
+            enabled: true
+            baseURL: 'http://127.0.0.1:8000/v1'
+            model: Qwen3-Embedding-0.6B-MLX-4bit-DWQ
+            apiKeyEnv: CORE_ATTENTION_EMBEDDING_API_KEY
+            dimensions: 1024
+            timeoutMs: 25000
+            vectorWeight: 0.6
+            rrfK: 60
+        ledger:
+          enabled: true

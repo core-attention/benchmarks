@@ -72,6 +72,7 @@ All paired runs below were executed on **DeepSeek V4.1 Flash (1214)** under isol
   - `tasks/taskgen.py` — 10-stage telemetry-pipeline task generator (`python3 -m tasks.taskgen`)
   - `tasks/evaluator.py` — hidden-test + constraint checker (`python3 -m tasks.evaluator`)
   - `tasks/long_forensics.py` — chained-shard delayed-audit forensics generator & grader (`python3 -m tasks.long_forensics`)
+  - `tasks/continuous_evolution.py` — multi-epoch sustainable-evolution generator & grader (`python3 -m tasks.continuous_evolution`)
   - `tasks/tokens.py` — CJK-aware token estimation
 - `eval/` — offline analyzers and the multi-arm A/B runner
   - `eval/dsh_session_metrics.py` — per-session metrics from recorded DeepSeek Harness logs (usage, cache-hit ratio, compactions, re-exploration, prompt growth curve)
@@ -134,6 +135,14 @@ Grade a workspace deterministically against the generated hidden tests and const
 python3 -m tasks.evaluator --workspace <solved-workspace> --assets generated_tasks/demo/eval_assets [--json]
 ```
 
+Generate & grade a deterministic multi-epoch continuous-evolution task (progressive forgetting, near-range revisions, cross-lingual recall, exact trace IDs):
+
+```bash
+python3 tasks/continuous_evolution.py generate --out generated_tasks/evolution --chapters 6 --shard-kb 18 --seed 42 --nonce a1b2c3
+python3 tasks/continuous_evolution.py grade --workspace generated_tasks/evolution --answer generated_tasks/evolution/evolution_report.json
+python3 tasks/continuous_evolution.py --selftest
+```
+
 `generated_tasks/` is gitignored.
 
 ### 5. Running paired 4-arm A/B comparisons
@@ -149,6 +158,8 @@ Arms (`eval/arms/`):
 | `B-core-attention-tight` | `B-core-attention-tight.yml` | Tight-window ablation (`work: 32768`) |
 | `B-core-attention-256k` | `B-core-attention-256k.yml` | Large-window 256K preset (`work: 229376`, `stopLineTokens: 800000`) for 1M models |
 | `B-core-attention-512k` | `B-core-attention-512k.yml` | Ultra-window 512K preset (`work: 458752`, `stopLineTokens: 850000`) for 1M models |
+| `B-core-attention-ultra` | `B-core-attention-ultra.yml` | `@core-attention/dsh` v0.3.0 `ultra` preset, **no `window.*` overrides** (auto-clamps to the model window), `stopLineTokens: 0` (auto-derived) |
+| `B-core-attention-ultra-hybrid` | `B-core-attention-ultra-hybrid.yml` | `ultra` preset + hybrid BM25/embedding recall (`recall.embedding`, local endpoint, `apiKeyEnv: CORE_ATTENTION_EMBEDDING_API_KEY`) |
 | `C-none` | `C-none.yml` | `compaction-basic` disabled (raw window ceiling probe) |
 | `D-live-compact` | `D-live-compact.yml` | Comparator **template** for the community `dsh-live-compact` plugin |
 

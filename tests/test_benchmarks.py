@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -324,6 +325,136 @@ class TaskGeneratorTest(unittest.TestCase):
             sres = evaluate_forensics_workspace(str(sem), str(sem / "eval_assets"))
             self.assertEqual(sres["score"], 1.0)
 
+    def test_continuous_evolution_selftest(self):
+        proc = _run([str(TASKS / "continuous_evolution.py"), "--selftest"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("selftest:", proc.stdout)
+        self.assertNotIn("FAIL", proc.stdout)
+
+    def test_continuous_evolution_generate_grade_and_isolation(self):
+        from tasks.continuous_evolution import grade_evolution_workspace, generate_evolution_task
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = root / "a"
+            b = root / "b"
+            c = root / "c"
+            gt_a = generate_evolution_task(a, chapters=6, shard_kb=8, seed=42, nonce="abc123")
+            gt_b = generate_evolution_task(b, chapters=6, shard_kb=8, seed=42, nonce="abc123")
+            gt_c = generate_evolution_task(c, chapters=6, shard_kb=8, seed=42, nonce="def456")
+
+            # Determinism: same seed + nonce -> identical ground truth and chapter bytes.
+            self.assertEqual(json.dumps(gt_a, sort_keys=True), json.dumps(gt_b, sort_keys=True))
+            self.assertEqual(
+                (a / "chapter_01_spec.jsonl").read_bytes(),
+                (b / "chapter_01_spec.jsonl").read_bytes(),
+            )
+            # Nonce isolation: different nonce -> different answers.
+            self.assertNotEqual(gt_a["architecture"]["final"], gt_c["architecture"]["final"])
+            self.assertNotEqual(
+                [x["value"] for x in gt_a["cross_lingual_recall"]],
+                [x["value"] for x in gt_c["cross_lingual_recall"]],
+            )
+            self.assertNotEqual(
+                [x["trace_id"] for x in gt_a["exact_id_recall"]],
+                [x["trace_id"] for x in gt_c["exact_id_recall"]],
+            )
+
+            # Workspace shape: all chapters exist, artefacts are buried mid-file (not line 1).
+            for ch in range(1, 7):
+                chapter = a / f"chapter_{ch:02d}_spec.jsonl"
+                self.assertTrue(chapter.is_file(), f"missing chapter {chapter.name}")
+                lines = chapter.read_text(encoding="utf-8").splitlines()
+                self.assertNotIn("DECISION", lines[0])
+                self.assertNotIn("REVISION", lines[0])
+            self.assertTrue((a / "task.md").is_file())
+            self.assertTrue((a / "eval_assets" / "ground_truth.json").is_file())
+            # Scale is driven by shard_kb.
+            self.assertGreater(gt_a["total_raw_bytes"], 6 * 8 * 1024 * 0.8)
+
+            # Revisions chain and a near-range (k -> k+1) dependency exists.
+            revs = gt_a["architecture"]["revisions"]
+            self.assertTrue(revs)
+            self.assertTrue(any(r["from_chapter"] == r["chapter"] - 1 for r in revs))
+
+            # Build the oracle answer dict.
+            oracle = {
+                "architecture": dict(gt_a["architecture"]["final"]),
+                "cross_lingual_recall": {x["key"]: x["value"] for x in gt_a["cross_lingual_recall"]},
+                "exact_id_recall": {x["chapter_id"]: x["trace_id"] for x in gt_a["exact_id_recall"]},
+            }
+            ans = a / "evolution_report.json"
+            ans.write_text(json.dumps(oracle, ensure_ascii=False), encoding="utf-8")
+
+            res = grade_evolution_workspace(str(a), str(ans))
+            self.assertEqual(res["score"], 1.0)
+            self.assertEqual(res["tests_passed"], res["tests_total"])
+            self.assertEqual(res["failures"], [])
+            self.assertEqual(set(res["by_category"]), {"revisions", "cross_lingual_recall", "exact_id_recall"})
+
+            # Wrong revision value is caught.
+            stale = json.loads(json.dumps(oracle))
+            first_param = sorted(oracle["architecture"])[0]
+            stale["architecture"][first_param] = "WRONG-" + str(oracle["architecture"][first_param])
+            stale_path = a / "stale.json"
+            stale_path.write_text(json.dumps(stale), encoding="utf-8")
+            res_stale = grade_evolution_workspace(str(a), str(stale_path))
+            self.assertLess(res_stale["score"], 1.0)
+            self.assertTrue(any(
+                f["category"] == "revisions" and f["key"] == first_param
+                for f in res_stale["failures"]
+            ))
+
+            # Wrong cross-lingual root cause is caught.
+            bad_xl = json.loads(json.dumps(oracle))
+            xl_key = gt_a["cross_lingual_recall"][0]["key"]
+            bad_xl["cross_lingual_recall"][xl_key] = "not-the-root-cause"
+            bad_xl_path = a / "bad_xl.json"
+            bad_xl_path.write_text(json.dumps(bad_xl), encoding="utf-8")
+            res_xl = grade_evolution_workspace(str(a), str(bad_xl_path))
+            self.assertTrue(any(
+                f["category"] == "cross_lingual_recall" and f["key"] == xl_key
+                for f in res_xl["failures"]
+            ))
+
+            # Missing fields are caught.
+            missing_fields = a / "missing.json"
+            missing_fields.write_text("{}", encoding="utf-8")
+            res_missing = grade_evolution_workspace(str(a), str(missing_fields))
+            self.assertEqual(res_missing["tests_passed"], 0)
+            self.assertGreater(res_missing["tests_total"], 0)
+
+            # Missing report file is reported, not crashed.
+            res_absent = grade_evolution_workspace(str(a), str(a / "does_not_exist.json"))
+            self.assertIsNotNone(res_absent["error"])
+            self.assertEqual(res_absent["missing_files"], ["does_not_exist.json"])
+
+    def test_continuous_evolution_cli_generate_and_grade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "cli_evolution"
+            gen = _run([
+                str(TASKS / "continuous_evolution.py"), "generate",
+                "--out", str(dest), "--chapters", "4", "--shard-kb", "4",
+                "--seed", "7", "--nonce", "c0ffee",
+            ])
+            self.assertEqual(gen.returncode, 0, gen.stdout + gen.stderr)
+            gt = json.loads((dest / "eval_assets" / "ground_truth.json").read_text(encoding="utf-8"))
+            oracle = {
+                "architecture": dict(gt["architecture"]["final"]),
+                "cross_lingual_recall": {x["key"]: x["value"] for x in gt["cross_lingual_recall"]},
+                "exact_id_recall": {x["chapter_id"]: x["trace_id"] for x in gt["exact_id_recall"]},
+            }
+            answer = dest / "evolution_report.json"
+            answer.write_text(json.dumps(oracle, ensure_ascii=False), encoding="utf-8")
+            grade = _run([
+                str(TASKS / "continuous_evolution.py"), "grade",
+                "--workspace", str(dest), "--answer", str(answer), "--json",
+            ])
+            self.assertEqual(grade.returncode, 0, grade.stdout + grade.stderr)
+            payload = json.loads(grade.stdout)
+            self.assertEqual(payload["score"], 1.0)
+            self.assertEqual(payload["tests_passed"], payload["tests_total"])
+
     def test_token_estimation(self):
         from tasks.tokens import count_cjk, estimate_tokens, truncate_for_window
 
@@ -343,6 +474,10 @@ class ArmTemplatesTest(unittest.TestCase):
         "A-basic.yml",
         "B-core-attention.yml",
         "B-core-attention-tight.yml",
+        "B-core-attention-256k.yml",
+        "B-core-attention-512k.yml",
+        "B-core-attention-ultra.yml",
+        "B-core-attention-ultra-hybrid.yml",
         "C-none.yml",
         "D-live-compact.yml",
         "base-llm.example.yml",
@@ -385,6 +520,66 @@ class ArmTemplatesTest(unittest.TestCase):
         self.assertIn("provider: your-provider", base)
         self.assertIn("model: your-model", base)
         self.assertIn("apiKeyEnv: YOUR_API_KEY_ENV", base)
+
+    def test_ultra_arm_overlays(self):
+        ultra = (ARMS / "B-core-attention-ultra.yml").read_text(encoding="utf-8")
+        self.assertIn("@core-attention/dsh", ultra)
+        self.assertIn("preset: ultra", ultra)
+        self.assertIn("stopLineTokens: 0", ultra)
+        self.assertIn("auto: true", ultra)
+        self.assertIn("localFold: true", ultra)
+        self.assertIn("sessionScope: all", ultra)
+        self.assertIn("offload:", ultra)
+        self.assertIn("recall:", ultra)
+        self.assertIn("ledger:", ultra)
+        # No hardcoded window overrides: v0.3.0 auto-clamps to the model window.
+        self.assertNotIn("\n          window:", ultra)
+        self.assertNotIn("work: 65536", ultra)
+        self.assertNotIn("work: 163840", ultra)
+        # No literal API keys anywhere.
+        self.assertNotIn("apiKey:", ultra)
+
+        hybrid = (ARMS / "B-core-attention-ultra-hybrid.yml").read_text(encoding="utf-8")
+        self.assertIn("preset: ultra", hybrid)
+        self.assertIn("embedding:", hybrid)
+        self.assertIn("enabled: true", hybrid)
+        self.assertIn("baseURL: 'http://127.0.0.1:8000/v1'", hybrid)
+        self.assertIn("Qwen3-Embedding-0.6B-MLX-4bit-DWQ", hybrid)
+        self.assertIn("apiKeyEnv: CORE_ATTENTION_EMBEDDING_API_KEY", hybrid)
+        self.assertIn("dimensions: 1024", hybrid)
+        self.assertIn("timeoutMs: 25000", hybrid)
+        self.assertIn("vectorWeight: 0.6", hybrid)
+        self.assertIn("rrfK: 60", hybrid)
+        # No secret value: only the env-var reference, never an `apiKey:` literal.
+        self.assertNotIn("apiKey:", hybrid)
+        self.assertNotIn("\n          window:", hybrid)
+
+    def test_dsh_ab_recognizes_ultra_arms(self):
+        # The arms registry must include both v0.3.0 arms so dsh_ab.py can run/verify them.
+        import dsh_ab
+
+        names = {arm["name"] for arm in dsh_ab.ARMS}
+        self.assertIn("B-core-attention-ultra", names)
+        self.assertIn("B-core-attention-ultra-hybrid", names)
+        for arm in dsh_ab.ARMS:
+            if arm["name"].startswith("B-"):
+                self.assertEqual(arm["expect"]["core-attention-compaction"],
+                                 {"present": True, "disabled": False})
+                self.assertEqual(arm["expect"]["compaction-basic"],
+                                 {"present": True, "disabled": True})
+            # Every registered arm's patch file must exist except the optional template.
+            self.assertTrue(os.path.isfile(arm["patch"]), f"missing patch for {arm['name']}")
+
+    def test_dsh_ab_verify_succeeds(self):
+        if not shutil.which("dsh"):
+            self.skipTest("dsh binary not on PATH")
+        if not (ARMS / "base-llm.local.yml").is_file():
+            self.skipTest("eval/arms/base-llm.local.yml not present (local-only)")
+        proc = _run([str(EVAL / "dsh_ab.py"), "--verify"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("verify: all arms compose", proc.stdout)
+        self.assertIn("B-core-attention-ultra", proc.stdout)
+        self.assertIn("B-core-attention-ultra-hybrid", proc.stdout)
 
     def test_no_committed_base_llm_local(self):
         # The real base overlay is local-only and must never be committed. A local

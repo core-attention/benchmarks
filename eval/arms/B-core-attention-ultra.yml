@@ -1,0 +1,49 @@
+# ARM B-ultra — Core Attention v0.3.0 `ultra` preset, NO explicit window overrides.
+#
+# Purpose: exercise the v0.3.0 preset defaults and automatic model-window clamping
+# directly. `preset: ultra` ships 245,760 tokens (coreMemory 8K + heavy 24K + mid 24K
+# + light 24K + work 164K), and on smaller models the plugin auto-clamps it
+# (`128K -> fusion`, `64K -> tight`, `256K -> long`, `512K/1M -> ultra`). That
+# clamping is bypassed the moment a `window.*` key is written explicitly, so this
+# arm DELIBERATELY omits the whole `window:` block.
+#
+# `guards.stopLineTokens: 0` is the v0.3.0 auto-derived stop line: the emergency line
+# follows the effective (clamped) model window instead of a hardcoded 128K/800K.
+# `auto: true` enables the budget-driven 3-tier progressive LOD
+# (`work -> LIGHT -> MID -> HEAVY`) plus the bounded steady-state HEAVY self-merge.
+#
+# `sessionScope: all` is set for isolated benchmark profiles: each A/B run is its
+# own throwaway session, so the `subagent`-only default would leave the benchmark
+# session unmanaged and measure nothing. The ledger is enabled so
+# `eval/ledger_metrics.py` can audit the gate verdicts; its `path` stays empty
+# (memory only) unless a run sets `CORE_ATTENTION_LEDGER_PATH`.
+- id: compaction-basic
+  disabled: true
+
+- insert:
+    - id: core-attention-compaction
+      name: '@core-attention/dsh'
+      config:
+        preset: ultra
+        auto: true
+        localFold: true
+        observeOnly: false
+        guards:
+          minPrefixTokens: 0
+          protectReasoningPrefix: true
+          # 0 = auto-derived from the effective model window (v0.3.0).
+          stopLineTokens: 0
+        offload:
+          enabled: true
+          thresholdTokens: 12000
+          errorThresholdTokens: 8000
+          hardCharLimit: 200000
+        sessionScope: all
+        disabledWorkspaces: []
+        recall:
+          enabled: true
+          topK: 8
+          injectTopK: 3
+          maxBlockTokens: 512
+        ledger:
+          enabled: true

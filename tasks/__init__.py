@@ -10,6 +10,8 @@ Modules:
   - `tasks.tokens`     — CJK-aware token estimation and window-safe truncation
   - `tasks.taskgen`    — deterministic task generator (specs, planted-needle dataset,
                          hidden unittest assets, probes, optional synthetic transcript)
+  - `tasks.long_forensics` — chained-shard delayed-audit forensics generator & grader
+  - `tasks.continuous_evolution` — multi-epoch continuous-evolution generator & grader
   - `tasks.evaluator`  — deterministic hidden-unittest + constraint checker
 """
 

@@ -35,5 +35,8 @@ jobs:
       - name: Ledger metrics selftest
         run: python3 eval/ledger_metrics.py --selftest
 
+      - name: Continuous evolution selftest
+        run: python3 tasks/continuous_evolution.py --selftest
+
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v

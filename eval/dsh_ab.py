@@ -11,6 +11,8 @@ Arms:
   A-basic             — shipped `compaction-basic` (the opponent, cliff compaction)
   B-core-attention    — Core Attention 90K fusion preset (@core-attention/dsh)
   B-core-attention-tight — Core Attention tight-window ablation (work: 32768)
+  B-core-attention-ultra — Core Attention v0.3.0 ultra preset, no window overrides
+  B-core-attention-ultra-hybrid — ultra preset + hybrid BM25/embedding recall
   C-none              — compaction disabled (raw window ceiling probe, NOT a control)
   D-live-compact      — comparator TEMPLATE for the community `dsh-live-compact`
                         plugin (not bundled; see eval/arms/D-live-compact.yml)
@@ -105,6 +107,18 @@ ARMS = [
         "name": "B-core-attention-512k",
         "patch": os.path.join(ARMS_DIR, "B-core-attention-512k.yml"),
         "desc": "Core Attention, 512K large-window ablation (work: 458752, cap: 516096)",
+        "expect": {"compaction-basic": {"present": True, "disabled": True}, "core-attention-compaction": {"present": True, "disabled": False}},
+    },
+    {
+        "name": "B-core-attention-ultra",
+        "patch": os.path.join(ARMS_DIR, "B-core-attention-ultra.yml"),
+        "desc": "Core Attention v0.3.0, ultra preset (no window overrides; auto-clamps to model window)",
+        "expect": {"compaction-basic": {"present": True, "disabled": True}, "core-attention-compaction": {"present": True, "disabled": False}},
+    },
+    {
+        "name": "B-core-attention-ultra-hybrid",
+        "patch": os.path.join(ARMS_DIR, "B-core-attention-ultra-hybrid.yml"),
+        "desc": "Core Attention v0.3.0, ultra preset + hybrid BM25/embedding recall",
         "expect": {"compaction-basic": {"present": True, "disabled": True}, "core-attention-compaction": {"present": True, "disabled": False}},
     },
     {
@@ -355,6 +369,15 @@ def newest_session(home):
     return best
 
 
+def _ground_truth_benchmark(path):
+    """Return the `benchmark` tag from a generated `ground_truth.json`, or None."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle).get("benchmark")
+    except Exception:
+        return None
+
+
 def collect(home, arm_name, task_name, seed, *, workspace=None, eval_assets=None,
             ledger_path=None, elapsed_s=None, exit_code=None, run_nonce=None):
     """Analyze the session a live run produced and store its metrics."""
@@ -394,9 +417,17 @@ def collect(home, arm_name, task_name, seed, *, workspace=None, eval_assets=None
 
     if workspace and eval_assets and os.path.isdir(eval_assets):
         if os.path.isfile(os.path.join(eval_assets, "ground_truth.json")):
-            from tasks.long_forensics import evaluate_forensics_workspace
+            benchmark = _ground_truth_benchmark(os.path.join(eval_assets, "ground_truth.json"))
+            if benchmark == "continuous_evolution":
+                from tasks.continuous_evolution import grade_evolution_workspace
 
-            metrics["evaluation"] = evaluate_forensics_workspace(workspace, eval_assets)
+                # The task prompt asks for `evolution_report.json` in the workspace root;
+                # `eval_assets` holds the hidden `ground_truth.json` outside the workspace.
+                metrics["evaluation"] = grade_evolution_workspace(eval_assets, workspace)
+            else:
+                from tasks.long_forensics import evaluate_forensics_workspace
+
+                metrics["evaluation"] = evaluate_forensics_workspace(workspace, eval_assets)
         else:
             from tasks.evaluator import evaluate_workspace
 
