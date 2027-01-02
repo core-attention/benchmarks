@@ -369,6 +369,14 @@ def collect(home, arm_name, task_name, seed, *, workspace=None, eval_assets=None
     from dsh_session_metrics import summarize  # local module, same directory
 
     metrics = summarize(os.path.dirname(log))
+    recall = metrics.get("recall") or {}
+    if recall.get("loop_suspected"):
+        print(
+            f"[{arm_name}] WARNING: recall injection loop suspected: "
+            f"{recall.get('auto_injected_blocks')} blocks, nested={recall.get('nested_blocks')}, "
+            f"expected<={recall.get('expected_max_blocks')}",
+            file=sys.stderr,
+        )
     metrics["arm"] = arm_name
     metrics["task"] = task_name
     metrics["seed"] = seed

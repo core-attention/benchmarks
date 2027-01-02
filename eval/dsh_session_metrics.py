@@ -371,7 +371,17 @@ def summarize(target: str, watch_paths=WATCH_PATHS, watch_terms=WATCH_TERMS,
             "turns_with_compaction": 0,
         },
         "tools": {},
-        "recall": {"search_history_calls": 0, "core_memory_updates": 0},
+        "recall": {
+            "search_history_calls": 0,
+            "core_memory_updates": 0,
+            # Channel-1 auto-injection audit (DSH 0.3 + 0.4 log shapes).
+            "auto_injected_blocks": 0,
+            "auto_injected_chars": 0,
+            "auto_injected_max_chars": 0,
+            "nested_blocks": 0,
+            "expected_max_blocks": 0,
+            "loop_suspected": False,
+        },
         "duplicate_reads": {"reads": 0, "distinct_paths": 0, "repeated_paths": 0, "extra_reads": 0},
         "surface_checkpoints": 0,
         # Which engine produced each compaction, read back from the tier tag the
@@ -418,6 +428,9 @@ def summarize(target: str, watch_paths=WATCH_PATHS, watch_terms=WATCH_TERMS,
     # provider saw, i.e. inputTokens + cacheReadTokens. This is the window growth curve.
     prompt_series = []
     requests_without_usage = 0
+    # Non-injected user/message events bound how many Channel-1 recall blocks a
+    # healthy session may receive (one per new user message, plus transitions).
+    non_injected_user_messages = 0
     # How many compactions have been observed so far while walking the log in order.
     # Every watched hit is attributed to the interval it happened in, which is what
     # makes "the agent re-read this BECAUSE it was compacted away" observable.
@@ -512,10 +525,41 @@ def summarize(target: str, watch_paths=WATCH_PATHS, watch_terms=WATCH_TERMS,
                         if compactions_seen > 0:
                             watched_reads_after += 1
         elif etype == "user/message":
-            message = data.get("message") or {}
-            source = message.get("source") or {}
-            if "compact" in json.dumps(source).lower() or "checkpoint" in json.dumps(source).lower():
+            # DSH 0.3 stores a message under `data.message` (with `source`); DSH 0.4
+            # puts its fields directly on `data` (`content` at `data.content`, no
+            # `source`). Support both so injected checkpoints stay measurable.
+            message = data.get("message") if isinstance(data.get("message"), dict) else data
+            source = message.get("source") or data.get("source") or {}
+            content = message.get("content")
+            if isinstance(content, str):
+                text = content
+            elif isinstance(content, list):
+                text = "\n".join(
+                    block.get("text", "")
+                    for block in content
+                    if isinstance(block, dict) and block.get("type") == "text"
+                )
+            else:
+                text = ""
+            lowered_text = text.lower()
+            is_recall = "[recalled context" in lowered_text
+            is_checkpoint = (
+                "compact" in json.dumps(source).lower()
+                or "checkpoint" in json.dumps(source).lower()
+                or is_recall
+            )
+            if is_checkpoint:
                 out["surface_checkpoints"] += 1
+            if is_recall:
+                recall = out["recall"]
+                recall["auto_injected_blocks"] += 1
+                recall["auto_injected_chars"] += len(text)
+                if len(text) > recall["auto_injected_max_chars"]:
+                    recall["auto_injected_max_chars"] = len(text)
+                if lowered_text.count("[recalled context") > 1:
+                    recall["nested_blocks"] += 1
+            else:
+                non_injected_user_messages += 1
             blob = json.dumps(message, ensure_ascii=False)
             for tag in TIER_TAGS:
                 if tag in blob:
@@ -528,6 +572,13 @@ def summarize(target: str, watch_paths=WATCH_PATHS, watch_terms=WATCH_TERMS,
     out["compaction"]["per_turn"] = {str(k): v for k, v in sorted(compaction_turns.items(), key=lambda kv: str(kv[0]))}
     out["compaction"]["turns_with_compaction"] = len(compaction_turns)
     out["compaction"]["shadowed_each"].sort()
+
+    recall = out["recall"]
+    recall["expected_max_blocks"] = non_injected_user_messages + out["compaction"]["count"] + 1
+    recall["loop_suspected"] = bool(
+        recall["nested_blocks"] > 0
+        or recall["auto_injected_blocks"] > recall["expected_max_blocks"]
+    )
 
     reads = sum(read_paths.values())
     repeated = {p: n for p, n in read_paths.items() if n > 1}
@@ -606,6 +657,11 @@ def render(metrics: dict) -> str:
         f"   shadowed per event (sorted): {comp['shadowed_each']}",
         f"   recall: search_history {metrics['recall']['search_history_calls']} calls, "
         f"update_core_memory {metrics['recall']['core_memory_updates']} calls",
+        f"   recall auto-injects: {metrics['recall'].get('auto_injected_blocks', 0)} block(s) "
+        f"(max {metrics['recall'].get('auto_injected_max_chars', 0)} chars, "
+        f"nested {metrics['recall'].get('nested_blocks', 0)}, "
+        f"expected <= {metrics['recall'].get('expected_max_blocks', 0)}, "
+        f"loop_suspected={metrics['recall'].get('loop_suspected', False)})",
         f"   checkpoints: {metrics['surface_checkpoints']}  tier tags: {metrics['tier_tags'] or '{}'}",
         f"   re-exploration: watched reads {re_ex['watched_reads_total']} "
         f"({re_ex['watched_reads_after_compaction']} AFTER a compaction) by tool "
@@ -784,6 +840,40 @@ def _selftest_pressure() -> list:
     return failed
 
 
+def _selftest_recall_audit() -> list:
+    """DSH 0.4 puts user/message content directly on `data` and omits `source`."""
+    recall_prefix = "[RECALLED CONTEXT — auto-injected; the verbatim originals remain in the archive]"
+    events = [
+        {"type": "turn/start", "data": {"turn": 1}},
+        {"type": "user/message", "data": {"content": [{"type": "text", "text": "real question"}]}},
+        {"type": "user/message", "data": {"content": [{"type": "text", "text": recall_prefix + "\nfirst"}]}},
+        {
+            "type": "user/message",
+            "data": {"content": [{"type": "text", "text": recall_prefix + "\n" + recall_prefix + "\nnested"}]},
+        },
+    ]
+    handle = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8")
+    try:
+        for event in events:
+            handle.write(json.dumps(event) + "\n")
+        handle.close()
+        got = summarize(handle.name)
+    finally:
+        os.unlink(handle.name)
+    recall = got["recall"]
+    checks = [
+        ("recall dsh04 checkpoints", got["surface_checkpoints"], 2),
+        ("recall dsh04 injected blocks", recall["auto_injected_blocks"], 2),
+        ("recall dsh04 nested blocks", recall["nested_blocks"], 1),
+        ("recall dsh04 expected max", recall["expected_max_blocks"], 2),
+        ("recall dsh04 loop flag", recall["loop_suspected"], True),
+    ]
+    failed = [(name, want, actual) for name, actual, want in checks if actual != want]
+    for name, actual, want in checks:
+        print(f"  {'OK  ' if actual == want else 'FAIL'} {name}: got {actual!r}, want {want!r}")
+    return failed
+
+
 def selftest() -> int:
     """Prove the re-exploration counter on a synthetic log. No files, no model calls.
 
@@ -881,6 +971,7 @@ def selftest() -> int:
     # The context-pressure section is asserted the same way: exact trajectories, exact
     # first-crossing indices, and an exact monotone-vs-sawtooth verdict.
     failed += _selftest_pressure()
+    failed += _selftest_recall_audit()
 
     if failed:
         print(f"selftest: {len(failed)} mismatch(es)")
@@ -890,6 +981,7 @@ def selftest() -> int:
           "the term")
     print("selftest: the context-pressure section reproduces the exact prompt trajectory, "
           "the exact first-crossing index per cap, and separates monotone from sawtooth")
+    print("selftest: the recall audit detects DSH 0.4-shaped injected blocks and flags self-feedback")
     return 0
 
 

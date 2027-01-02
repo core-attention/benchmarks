@@ -22,6 +22,7 @@ if str(EVAL) not in sys.path:
     sys.path.insert(0, str(EVAL))
 
 import dsh_gate_replay  # noqa: E402
+import dsh_session_metrics  # noqa: E402
 import ledger_metrics  # noqa: E402
 
 # Strings that must never appear in any file in this repository. Written as
@@ -78,6 +79,28 @@ class SelftestTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("window cap 172,032", proc.stdout)
             self.assertIn("hypothetical transitions", proc.stdout)
+
+    def test_session_metrics_detects_dsh04_recall_loop(self):
+        recall_prefix = "[RECALLED CONTEXT — auto-injected; the verbatim originals remain in the archive]"
+        events = [
+            {"type": "turn/start", "data": {"turn": 1}},
+            {"type": "user/message", "data": {"content": [{"type": "text", "text": "real question"}]}},
+            {"type": "user/message", "data": {"content": [{"type": "text", "text": recall_prefix + "\nfirst"}]}},
+            {"type": "user/message", "data": {"content": [
+                {"type": "text", "text": recall_prefix + "\n" + recall_prefix + "\nnested"}]}},
+        ]
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as handle:
+            for event in events:
+                handle.write(json.dumps(event) + "\n")
+            path = handle.name
+        try:
+            metrics = dsh_session_metrics.summarize(path)
+        finally:
+            os.unlink(path)
+        self.assertEqual(metrics["surface_checkpoints"], 2)
+        self.assertEqual(metrics["recall"]["auto_injected_blocks"], 2)
+        self.assertEqual(metrics["recall"]["nested_blocks"], 1)
+        self.assertTrue(metrics["recall"]["loop_suspected"])
 
 
 def _sample_ledger_records():
@@ -331,6 +354,8 @@ class ArmTemplatesTest(unittest.TestCase):
 
     def test_arm_templates_have_zero_forbidden_strings(self):
         for path in sorted(ARMS.glob("*.yml")):
+            if path.name.endswith(".local.yml"):
+                continue
             text = path.read_text(encoding="utf-8").lower()
             for forbidden in FORBIDDEN:
                 self.assertNotIn(forbidden, text, f"{path.name} contains forbidden string {forbidden!r}")
@@ -362,8 +387,13 @@ class ArmTemplatesTest(unittest.TestCase):
         self.assertIn("apiKeyEnv: YOUR_API_KEY_ENV", base)
 
     def test_no_committed_base_llm_local(self):
-        # The real base overlay is local-only and must never be committed.
-        self.assertFalse((ARMS / "base-llm.local.yml").exists())
+        # The real base overlay is local-only and must never be committed. A local
+        # file may exist for live runs; verify it is untracked in git rather than absent.
+        proc = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "eval/arms/base-llm.local.yml"],
+            cwd=str(ROOT), capture_output=True, text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0, "base-llm.local.yml must not be tracked/committed")
 
 
 class RepoHygieneTest(unittest.TestCase):
@@ -375,6 +405,9 @@ class RepoHygieneTest(unittest.TestCase):
             for name in filenames:
                 path = Path(dirpath) / name
                 if path.suffix in {".pyc", ".zip"}:
+                    continue
+                # Local-only overlays (gitignored) may name the user's provider.
+                if name.endswith(".local.yml") or name.endswith(".local.yaml"):
                     continue
                 try:
                     text = path.read_text(encoding="utf-8", errors="ignore").lower()
